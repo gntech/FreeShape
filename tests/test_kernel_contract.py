@@ -190,6 +190,18 @@ def test_sketch_regions_sharing_edges(kb):
     assert len(kb.sketch_regions(TOP, grid + [{"type": "line", "p1": (2, 2), "p2": (3, 3)}])) == 4
 
 
+def test_sketch_curves_that_cross_or_meet_mid_way(kb):
+    L = lambda a, b: {"type": "line", "p1": a, "p2": b}             # noqa: E731
+    square = [L((0, 0), (4, 0)), L((4, 0), (4, 4)), L((4, 4), (0, 4)), L((0, 4), (0, 0))]
+    # a cross whose arms end on the middles of the square's sides: four cells
+    assert areas(kb, kb.sketch_regions(TOP, square + [L((2, 0), (2, 4)), L((0, 2), (4, 2))])) == [4.0] * 4
+    # a line right across, overshooting both sides: two halves
+    assert areas(kb, kb.sketch_regions(TOP, square + [L((-1, 1), (5, 1))])) == [4.0, 12.0]
+    # a circle over one side: the part inside, the part outside, and the square less the circle
+    cut = kb.sketch_regions(TOP, square + [{"type": "circle", "c": (4, 2), "r": 1}])
+    assert areas(kb, cut) == sorted([round(math.pi / 2, 6)] * 2 + [round(16 - math.pi / 2, 6)])
+
+
 def test_sketch_slot(kb):
     # two lines and two half circles meeting tangentially
     slot = [{"type": "line", "p1": (0, -1), "p2": (4, -1)}, {"type": "arc", "p1": (4, -1), "pm": (5, 0), "p2": (4, 1)},
