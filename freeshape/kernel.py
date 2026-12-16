@@ -5047,6 +5047,72 @@ def surface_pieces(body):
     return out
 
 
+# --------------------------------------------------------------------------- for the example plugins
+
+def wire_from_segments(segments):
+    """A wire from segments in order: ("line", a, b) or ("arc", a, through, b) — a circular arc from a through
+    `through` to b. Points are 3D."""
+    mw = BRepBuilderAPI_MakeWire()
+    for seg in segments:
+        if seg[0] == "line":
+            mw.Add(BRepBuilderAPI_MakeEdge(_pnt(seg[1]), _pnt(seg[2])).Edge())
+        else:
+            mw.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(_pnt(seg[1]), _pnt(seg[2]), _pnt(seg[3])).Value()).Edge())
+    return mw.Wire()
+
+
+def thru_sections(wires, solid=True, ruled=True):
+    """A loft through the wires in order, straight between them if ruled (no checks: see loft_wires)."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+    ts = BRepOffsetAPI_ThruSections(solid, ruled)
+    for w in wires:
+        ts.AddWire(w)
+    ts.Build()
+    return ts.Shape()
+
+
+def offset_outline(shape, d, join="arc"):
+    """The wires of a face's (or flat wire's) outline offset by d in its plane, corners joined by arcs ("arc") or
+    by carrying the sides on until they meet ("intersection"). Raises if the offset fails."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
+    from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Intersection
+    mo = BRepOffsetAPI_MakeOffset(shape, GeomAbs_Arc if join == "arc" else GeomAbs_Intersection)
+    mo.Perform(float(d))
+    if not mo.IsDone():
+        raise KernelError("Couldn't offset that outline")
+    return explore(mo.Shape(), "wire")
+
+
+def faces_from_wires(wires):
+    """The flat face inside each wire, leaving out any wire that doesn't make one."""
+    out = []
+    for w in wires:
+        mf = BRepBuilderAPI_MakeFace(w, True)
+        if mf.IsDone():
+            out.append(mf.Face())
+    return out
+
+
+def plain_cut(a, b):
+    """OCC's boolean a − b as it comes: none of cut()'s checks and repairs."""
+    return BRepAlgoAPI_Cut(a, b).Shape()
+
+
+def plain_common(a, b):
+    """OCC's boolean a ∩ b as it comes: none of common()'s checks and repairs."""
+    return BRepAlgoAPI_Common(a, b).Shape()
+
+
+def edge_polyline(edge, n=32):
+    """Points along an edge for drawing it: a line's two ends, else n + 1 points evenly in its parameter."""
+    c = BRepAdaptor_Curve(edge)
+    if c.GetType() == GeomAbs_Line:
+        ts = [c.FirstParameter(), c.LastParameter()]
+    else:
+        ts = [c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * i / n for i in range(n + 1)]
+    return [_np(c.Value(u)) for u in ts]
+
+
 # --------------------------------------------------------------------------- modelled threads
 
 # ISO 261 coarse pitches
