@@ -355,12 +355,12 @@ def point_in_face(face, p, tol=1e-6) -> bool:
         return False
 
 
-def point_distance(p, shape) -> float:
-    """Distance from point p to the nearest point of a shape (1e9 if it can't be worked out)."""
+def point_distance(p, shape, missing=1e9) -> float:
+    """Distance from point p to the nearest point of a shape (`missing` if it can't be worked out)."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     ext = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(_pnt(p)).Vertex(), shape)
-    return ext.Value() if ext.IsDone() else 1e9
+    return ext.Value() if ext.IsDone() else missing
 
 
 _dist_point_shape = point_distance
@@ -4141,6 +4141,381 @@ def cone(base, direction, r1, r2, height):
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
     ax = gp_Ax2(_pnt(base), _dir(direction))
     return BRepPrimAPI_MakeCone(ax, float(r1), float(r2), float(height)).Shape()
+
+
+# --------------------------------------------------------------------------- structural frames
+# What frames.py does with the geometry, moved here as it was: sub-shapes in traversal order, plain volume
+# integration and the optimal bounding box, so frames come out exactly as before.
+
+_EXPLORE = {"solid": (TopAbs_SOLID, _as_solid), "shell": (TopAbs_SHELL, _as_shell), "face": (TopAbs_FACE, _as_face),
+            "wire": (TopAbs_WIRE, _as_wire), "edge": (TopAbs_EDGE, _as_edge), "vertex": (TopAbs_VERTEX, _as_vertex)}
+
+
+def explore(shape, kind):
+    """The shape's sub-shapes of one kind (solid, shell, face, wire, edge, vertex) in traversal order: one that
+    several parents share comes once for each (faces(), edges() give each once)."""
+    what, cast = _EXPLORE[kind]
+    out = []
+    exp = TopExp_Explorer(shape, what)
+    while exp.More():
+        out.append(cast(exp.Current()))
+        exp.Next()
+    return out
+
+
+def as_face(shape):
+    return _as_face(shape)
+
+
+def as_solid(shape):
+    return _as_solid(shape)
+
+
+def reversed_shape(shape):
+    """The same shape with its orientation flipped (a solid turned inside out, or back)."""
+    return shape.Reversed()
+
+
+def signed_volume(shape) -> float:
+    """The volume, negative for a solid that is inside out (no cache, no adaptive integration: see volume())."""
+    g = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, g)
+    return float(g.Mass())
+
+
+def volume_centroid(shape) -> np.ndarray:
+    g = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, g)
+    return _np(g.CentreOfMass())
+
+
+def is_degenerated(edge) -> bool:
+    """An edge with no length: the pole of a sphere."""
+    return BRep_Tool.Degenerated_s(edge)
+
+
+def is_seam(edge, face) -> bool:
+    """The edge where a face closes on itself (the seam of a cylinder)."""
+    return BRep_Tool.IsClosed_s(edge, face)
+
+
+def edge_points(edge, n=16) -> np.ndarray:
+    """Points on an edge evenly in its parameter: the two ends for a line, n + 1 points for a curve."""
+    ad = BRepAdaptor_Curve(edge)
+    a, b = ad.FirstParameter(), ad.LastParameter()
+    if ad.GetType() == GeomAbs_Line:
+        n = 1
+    return np.array([_np(ad.Value(a + (b - a) * i / n)) for i in range(n + 1)], float)
+
+
+def edge_ends(edge):
+    """[(point, derivative)] at the edge's start, end and the middle of its parameter range (derivatives not scaled
+    to unit length)."""
+    ad = BRepAdaptor_Curve(edge)
+    a, b = ad.FirstParameter(), ad.LastParameter()
+    out = []
+    for t in (a, b, (a + b) / 2):
+        p, v = gp_Pnt(), gp_Vec()
+        ad.D1(t, p, v)
+        out.append((np.array([p.X(), p.Y(), p.Z()], float), np.array([v.X(), v.Y(), v.Z()], float)))
+    return out
+
+
+def edge_length(edge) -> float:
+    """The edge's arc length."""
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    return float(GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(edge)))
+
+
+def line_direction(edge) -> np.ndarray:
+    """The direction of a straight edge's line."""
+    return _np(BRepAdaptor_Curve(edge).Line().Direction())
+
+
+def optimal_bbox(shapes):
+    """(low, high) corners of the tightest box round the shapes (bbox() is quicker and a little looser)."""
+    box = Bnd_Box()
+    for s in shapes:
+        BRepBndLib.AddOptimal_s(s, box, False, False)
+    return _np(box.CornerMin()), _np(box.CornerMax())
+
+
+def span_along(shape, origin, d):
+    """The range (low, high) the shape covers along the direction d through origin."""
+    trsf = gp_Trsf()
+    trsf.SetTransformation(gp_Ax3(_pnt(origin), _dir(d)))         # origin → 0, d → local Z
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(transformed(shape, trsf), box, False, False)
+    return float(box.CornerMin().Z()), float(box.CornerMax().Z())
+
+
+# Transforms are passed around as handles, like shapes: make them with these, apply them with transformed().
+
+def translation(v):
+    t = gp_Trsf()
+    t.SetTranslation(_vec(v))
+    return t
+
+
+def rotation(p, d, angle_rad):
+    t = gp_Trsf()
+    t.SetRotation(gp_Ax1(_pnt(p), _dir(d)), float(angle_rad))
+    return t
+
+
+def mirroring(p, n):
+    """Mirror in the plane through p with normal n."""
+    t = gp_Trsf()
+    t.SetMirror(gp_Ax2(_pnt(p), _dir(n)))
+    return t
+
+
+def compose(a, b):
+    """The transform that applies b, then a."""
+    return a.Multiplied(b)
+
+
+def to_world_axes(origin, z, x):
+    """The transform taking the world axes onto the axes at origin with Z along z and X along x."""
+    t = gp_Trsf()
+    t.SetDisplacement(gp_Ax3(), gp_Ax3(_pnt(origin), _dir(z), _dir(x)))
+    return t
+
+
+def from_plane_axes(origin, normal, xdir):
+    """The transform taking a plane's axes (origin, X along xdir, Z along normal) onto the world axes."""
+    t = gp_Trsf()
+    t.SetDisplacement(gp_Ax3(_pnt(origin), _dir(normal), _dir(xdir)), gp_Ax3())
+    return t
+
+
+def from_face_plane_axes(face):
+    """from_plane_axes() for the plane a flat face lies on, in that plane's own axes; None if the face isn't flat."""
+    ad = BRepAdaptor_Surface(face)
+    if ad.GetType() != GeomAbs_Plane:
+        return None
+    t = gp_Trsf()
+    t.SetDisplacement(ad.Plane().Position(), gp_Ax3())
+    return t
+
+
+def transformed(shape, trsf):
+    """A copy of the shape moved by a transform handle."""
+    return BRepBuilderAPI_Transform(shape, trsf, True).Shape()
+
+
+def extent_along(shape, d) -> float:
+    """The length the shape covers along the unit direction d."""
+    trsf = gp_Trsf()
+    trsf.SetTransformation(gp_Ax3(gp_Pnt(0, 0, 0), _dir(d)))      # direction → local Z
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(transformed(shape, trsf), box, False, False)
+    lo, hi = box.CornerMin(), box.CornerMax()
+    return float(hi.Z() - lo.Z())
+
+
+def rounded_polygon_wire(points, radii=None):
+    """Closed polygon wire in the XY plane with optionally rounded corners. radii[i] is the radius of the corner
+    points[i]."""
+    pts = [np.asarray(p, float) for p in points]
+    n = len(pts)
+    radii = list(radii) if radii is not None else [0.0] * n
+    corners = []                                   # per corner: (entry point, arc midpoint or None, exit point)
+    for i, p in enumerate(pts):
+        to_prev, to_next = pts[i - 1] - p, pts[(i + 1) % n] - p
+        len_prev, len_next = np.linalg.norm(to_prev), np.linalg.norm(to_next)
+        v1, v2 = to_prev / len_prev, to_next / len_next
+        alpha = math.acos(max(-1.0, min(1.0, float(v1 @ v2))))
+        r = float(radii[i])
+        if r <= 1e-9 or alpha > math.pi - 1e-6 or alpha < 1e-6:
+            corners.append((p, None, p))
+            continue
+        d = min(r / math.tan(alpha / 2), 0.499 * len_prev, 0.499 * len_next)
+        r = d * math.tan(alpha / 2)
+        bisector = (v1 + v2) / np.linalg.norm(v1 + v2)
+        mid = p + bisector * (r / math.sin(alpha / 2) - r)
+        corners.append((p + v1 * d, mid, p + v2 * d))
+
+    def p3(q):
+        return gp_Pnt(float(q[0]), float(q[1]), 0.0)
+
+    mk = BRepBuilderAPI_MakeWire()
+    for i in range(n):
+        a, mid, b = corners[i]
+        if mid is not None:
+            mk.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(p3(a), p3(mid), p3(b)).Value()).Edge())
+        nxt = corners[(i + 1) % n][0]
+        if np.linalg.norm(nxt - b) > 1e-9:
+            mk.Add(BRepBuilderAPI_MakeEdge(p3(b), p3(nxt)).Edge())
+    if not mk.IsDone():
+        raise KernelError("The profile outline could not be built — check its sizes")
+    return mk.Wire()
+
+
+def circle_wire(radius):
+    """A circle about the origin in the XY plane."""
+    circ = gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), float(radius))
+    return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
+
+
+def face_with_hole(outer, hole=None):
+    """The flat face inside the wire `outer`, less the inside of the wire `hole`."""
+    face = BRepBuilderAPI_MakeFace(outer, True).Face()
+    if hole is None:
+        return face
+    cut = BRepAlgoAPI_Cut(face, BRepBuilderAPI_MakeFace(hole, True).Face())
+    cut.Build()
+    got = explore(cut.Shape(), "face")
+    if len(got) != 1:
+        raise KernelError("The wall is too thick for this profile")
+    return got[0]
+
+
+def wire_face(wire):
+    """The face bounded by a planar closed wire (even if the wire is reversed)."""
+    face = BRepBuilderAPI_MakeFace(wire, True).Face()
+    if area_centroid(face)[0] < 0 or area_centroid(face)[0] > 1e15:
+        face = BRepBuilderAPI_MakeFace(_as_wire(wire.Reversed()), True).Face()
+    return face
+
+
+def offset_wire(wire, dist):
+    """A planar closed wire grown (+) or shrunk (−) by dist; None if that can't be done."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
+    from OCP.GeomAbs import GeomAbs_Arc
+    if abs(dist) < 1e-9:
+        return wire
+    face = wire_face(wire)
+    area = float(area_centroid(face)[0])
+    for sign in (1.0, -1.0):                              # offset side depends on wire direction: check by area
+        try:
+            mk = BRepOffsetAPI_MakeOffset(face, GeomAbs_Arc)
+            mk.Perform(sign * dist)
+            ws = explore(mk.Shape(), "wire") if mk.IsDone() else []
+        except Exception:
+            ws = []
+        for w in ws:
+            if (float(area_centroid(wire_face(w))[0]) - area) * dist > 0:
+                return w
+    return None
+
+
+def chain_wire(edge_list):
+    """The edges, end to end in the order given, as one wire; None if they don't join up."""
+    mk = BRepBuilderAPI_MakeWire()
+    for e in edge_list:
+        mk.Add(e)
+        if not mk.IsDone():
+            return None
+    return mk.Wire()
+
+
+def pipe_shell(spine, wire, support=None, binormal=None):
+    """The closed wire swept along the spine into a solid. The profile keeps its angle to the faces `support`
+    (a shape) if given, else to the plane with normal `binormal`, else follows the path's corrected Frenet frame."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+    mk = BRepOffsetAPI_MakePipeShell(spine)
+    if support is not None:
+        if not mk.SetMode(support):
+            raise KernelError("Couldn't lock the profile to those faces — the path should lie on them")
+    elif binormal is not None:
+        mk.SetMode(_dir(binormal))               # planar path: profile keeps its orientation to the plane
+    else:
+        mk.SetMode(False)                        # corrected Frenet: keeps the profile perpendicular on a space curve
+    mk.Add(wire, False, False)
+    try:
+        mk.Build()
+        ok = mk.IsDone() and mk.MakeSolid()
+    except Exception:
+        ok = False
+    if not ok:
+        raise KernelError("Sweep failed — the path may be too tight for the profile")
+    solid = mk.Shape()
+    return solid.Reversed() if signed_volume(solid) < 0 else solid
+
+
+def surface_normal_near(faces, point):
+    """Outward normal, at the point, of the face nearest to it: (normal, distance); None if there is none."""
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.BRepLProp import BRepLProp_SLProps
+    best = None
+    for f in faces:
+        proj = GeomAPI_ProjectPointOnSurf(_pnt(point), BRep_Tool.Surface_s(f))
+        if proj.NbPoints() < 1:
+            continue
+        u, v = proj.LowerDistanceParameters()
+        props = BRepLProp_SLProps(BRepAdaptor_Surface(f), u, v, 1, 1e-6)
+        if not props.IsNormalDefined():
+            continue
+        n = _np(props.Normal())
+        if f.Orientation() == TopAbs_REVERSED:
+            n = -n
+        if best is None or proj.LowerDistance() < best[1]:
+            best = (n, float(proj.LowerDistance()))
+    return best
+
+
+def face_middle(face):
+    """(point, outward normal) at the middle of the face's parameter range; None if it has no normal there."""
+    from OCP.BRepLProp import BRepLProp_SLProps
+    ad = BRepAdaptor_Surface(face)
+    u = (ad.FirstUParameter() + ad.LastUParameter()) / 2
+    v = (ad.FirstVParameter() + ad.LastVParameter()) / 2
+    props = BRepLProp_SLProps(ad, u, v, 1, 1e-6)
+    if not props.IsNormalDefined():
+        return None
+    n = _np(props.Normal())
+    if face.Orientation() == TopAbs_REVERSED:
+        n = -n
+    return _np(props.Value()), n
+
+
+def plane_axis(face, outward=False):
+    """(point, normal) of the plane a flat face lies on, the normal as the plane has it (outward: flipped to point
+    out of the material); None if the face isn't flat."""
+    ad = BRepAdaptor_Surface(face)
+    if ad.GetType() != GeomAbs_Plane:
+        return None
+    pln = ad.Plane()
+    n = _np(pln.Axis().Direction())
+    if outward and face.Orientation() == TopAbs_REVERSED:
+        n = -n
+    return _np(pln.Location()), n
+
+
+def classify(face, p, tol) -> str:
+    """Where point p is on a face: "in", "on" (its boundary) or "out"."""
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+    st = BRepClass_FaceClassifier(face, _pnt(p), tol).State()
+    return "in" if st == TopAbs_IN else "on" if st == TopAbs_ON else "out"
+
+
+def section_with_plane(shape, p, n):
+    """Where the shape crosses the plane through p with normal n, as a shape of edges; None if that fails."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+    sec = BRepAlgoAPI_Section(shape, gp_Pln(_pnt(p), _dir(n)), False)
+    sec.Build()
+    return sec.Shape() if sec.IsDone() else None
+
+
+def box_on_axes(corner, z, x, dx, dy, dz):
+    """A box with a corner at `corner`, along the axes X = x, Z = z (Y = Z × X)."""
+    return BRepPrimAPI_MakeBox(gp_Ax2(_pnt(corner), _dir(z), _dir(x)), dx, dy, dz).Shape()
+
+
+def segment_edge(a, b):
+    """The straight edge from point a to point b."""
+    return BRepBuilderAPI_MakeEdge(_pnt(a), _pnt(b)).Edge()
+
+
+def closest_point(a, b):
+    """The point on shape a nearest to shape b; None if it can't be found."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    dist = BRepExtrema_DistShapeShape(a, b)
+    if not dist.IsDone() or dist.NbSolution() < 1:
+        return None
+    return _np(dist.PointOnShape1(1))
 
 
 # --------------------------------------------------------------------------- modelled threads
