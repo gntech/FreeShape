@@ -6,12 +6,16 @@ named kernel functions, so another geometry kernel can one day stand in for Open
 * OCP imports: a file not on OCP_IMPORTS may not import OCP.
 * Shape methods: calling TopoDS_Shape's own methods (s.IsSame(t), s.ShapeType(), ...) ties code to OCP's shape type
   even with no import, so each file may make at most SHAPE_METHOD_CALLS[file] of them.
+* OCP through the kernel: kernel.py imports OCP names, so K.GeomAbs_Line or K.TopTools_ListOfShape hands OCP out
+  without an import, and K._pnt / K._np / K._caster convert to and from OCP types. Each file may use at most
+  KERNEL_OCP_NAMES[file] of them.
 
 When you take OCP out of a file, lower or delete its entry here. The tests fail on stale entries too, so the
 lists can only shrink.
 """
 import ast
 import pathlib
+import re
 
 PKG = pathlib.Path(__file__).resolve().parent.parent / "freeshape"
 
@@ -52,6 +56,24 @@ SHAPE_METHOD_CALLS = {
     "measure_value.py": 1,
     "more_features.py": 11,
     "plugin_examples/lighten.py": 1,
+}
+
+
+# Names on the kernel module that are OCP's, or convert to and from OCP's types
+KERNEL_OCP_NAME = re.compile(r"^(gp_|Geom|TopAbs|TopTools|TopoDS|TopExp|TopLoc|BRep|BOP|Bnd|GProp|GC|ShapeUpgrade|"
+                             r"ShapeAnalysis|STEP|Stl|IFSelect|_caster$|_as_|_pnt$|_dir$|_vec$|_np$)")
+
+# How many such uses each file may still make
+KERNEL_OCP_NAMES = {
+    "api.py": 9,
+    "body_options.py": 17,
+    "features.py": 10,
+    "nesting.py": 1,
+    "plugin_examples/laser_box.py": 1,
+    "plugin_examples/lighten.py": 1,
+    "selection_tools.py": 3,
+    "sheetmetal.py": 7,
+    "ui/dialogs.py": 1,
 }
 
 
@@ -103,6 +125,21 @@ def test_shape_methods_called_only_by_the_kernel():
                       f"such as K.same(a, b) instead: {over}")
     under = {f: (counts.get(f, 0), n) for f, n in SHAPE_METHOD_CALLS.items() if counts.get(f, 0) < n}
     assert not under, f"Fewer TopoDS_Shape method calls than allowed (found, allowed); lower SHAPE_METHOD_CALLS: {under}"
+
+
+def _kernel_ocp_names(tree):
+    return sum(1 for node in ast.walk(tree)
+               if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "K"
+               and KERNEL_OCP_NAME.match(node.attr))
+
+
+def test_ocp_not_reached_through_the_kernel():
+    counts = {rel: n for rel, tree in _sources() if (n := _kernel_ocp_names(tree))}
+    over = {f: (n, KERNEL_OCP_NAMES.get(f, 0)) for f, n in counts.items() if n > KERNEL_OCP_NAMES.get(f, 0)}
+    assert not over, ("More OCP names reached through the kernel module than allowed (found, allowed); add a "
+                      f"kernel function that takes or returns plain values instead: {over}")
+    under = {f: (counts.get(f, 0), n) for f, n in KERNEL_OCP_NAMES.items() if counts.get(f, 0) < n}
+    assert not under, f"Fewer OCP names reached through the kernel than allowed (found, allowed); lower KERNEL_OCP_NAMES: {under}"
 
 
 def test_guard_finds_app_files():
