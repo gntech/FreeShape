@@ -43,11 +43,10 @@ def plane(name_or_origin="Top", normal=None, xdir=None) -> Plane:
 # ------------------------------------------------------------------ solids
 def box(x, y, z, at=(0, 0, 0), centred=False):
     """A box x × y × z from the corner `at` (or centred on it)."""
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     if min(x, y, z) <= 0:
         raise KernelError("A box needs positive sizes")
     o = _v(at) - (np.array([x, y, z]) / 2 if centred else 0)
-    return BRepPrimAPI_MakeBox(K._pnt(o), float(x), float(y), float(z)).Shape()
+    return K.box(x, y, z, corner=o)
 
 
 def cylinder(radius, height, at=(0, 0, 0), axis=(0, 0, 1)):
@@ -61,29 +60,23 @@ def cone(r1, r2, height, at=(0, 0, 0), axis=(0, 0, 1)):
 
 
 def sphere(radius, at=(0, 0, 0)):
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
-    return BRepPrimAPI_MakeSphere(K._pnt(_v(at)), float(radius)).Shape()
+    return K.sphere(radius, _v(at))
 
 
 # ------------------------------------------------------------------ flat profiles
 def polygon(points, on=None):
     """A flat face from 2D points (u, v) on a plane (Top by default), or from 3D points when `on` is None and the
     points have three coordinates."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeFace
     pts = [np.asarray(p, float) for p in points]
     if len(pts) < 3:
         raise KernelError("A polygon needs at least three points")
     if len(pts[0]) == 2:
         pl = on if isinstance(on, Plane) else K.std_plane(on or "Top")
         pts = [pl.to_world(*p) for p in pts]
-    mp = BRepBuilderAPI_MakePolygon()
-    for p in pts:
-        mp.Add(K._pnt(p))
-    mp.Close()
-    mf = BRepBuilderAPI_MakeFace(mp.Wire(), True)
-    if not mf.IsDone():
+    face = K.polygon_face_or_none(pts)
+    if face is None:
         raise KernelError("The polygon isn't flat or crosses itself")
-    return mf.Face()
+    return face
 
 
 def outline(segments, on=None):
@@ -93,12 +86,6 @@ def outline(segments, on=None):
 
         fs.outline([[(0, 0), (40, 0)], [(40, 0), (50, 10), (40, 20)], [(40, 20), (0, 20)]])
     """
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_MakeFace
-    from OCP.GeomAPI import GeomAPI_PointsToBSpline
-    try:
-        from OCP.TColgp import TColgp_Array1OfPnt
-    except ImportError:  # OCP >= 8 exposes NCollection templates directly
-        from OCP.OCP.collections import Array1_gp_Pnt as TColgp_Array1OfPnt
     pl = on if isinstance(on, Plane) else K.std_plane(on or "Top")
     segs = [[np.asarray(p, float) for p in s] for s in segments if len(s) >= 2]
     if not segs:
@@ -106,36 +93,13 @@ def outline(segments, on=None):
     first = segs[0][0]
     if np.linalg.norm(segs[-1][-1] - first) > 1e-9:
         segs.append([segs[-1][-1], first])
-    mw = BRepBuilderAPI_MakeWire()
-    for s in segs:
-        w = [pl.to_world(*p) for p in s]
-        if len(w) == 2:
-            if np.linalg.norm(w[1] - w[0]) < 1e-9:
-                continue
-            e = BRepBuilderAPI_MakeEdge(K._pnt(w[0]), K._pnt(w[1])).Edge()
-        else:
-            arr = TColgp_Array1OfPnt(1, len(w))
-            for i, q in enumerate(w, 1):
-                arr.SetValue(i, K._pnt(q))
-            e = BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(arr, 3, 8).Curve()).Edge()
-        mw.Add(e)
-    if not mw.IsDone():
-        raise KernelError("The outline's segments don't join up end to end")
-    mf = BRepBuilderAPI_MakeFace(mw.Wire(), True)
-    if not mf.IsDone():
-        raise KernelError("The outline isn't flat or crosses itself")
-    return mf.Face()
+    return K.outline_face([[pl.to_world(*p) for p in s] for s in segs])
 
 
 def circle(radius, centre=(0, 0), on=None):
     """A flat round face on a plane (Top by default)."""
-    from OCP.gp import gp_Ax2, gp_Circ
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_MakeFace
     pl = on if isinstance(on, Plane) else K.std_plane(on or "Top")
-    c = pl.to_world(*centre)
-    circ = gp_Circ(gp_Ax2(K._pnt(c), K._dir(pl.normal), K._dir(pl.xdir)), float(radius))
-    w = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
-    return BRepBuilderAPI_MakeFace(w, True).Face()
+    return K.circle_face(pl.to_world(*centre), pl.normal, pl.xdir, radius)
 
 
 def extrude(face, height, direction=None):

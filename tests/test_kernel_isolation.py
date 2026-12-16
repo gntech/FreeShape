@@ -23,10 +23,9 @@ PKG = pathlib.Path(__file__).resolve().parent.parent / "freeshape"
 KERNEL = {"kernel.py"}
 KERNEL_DIRS = {"kernel"}
 
-# Files that still import OCP. api.py hands OCP to plugin authors, so it is a public interface and keeps it.
-OCP_IMPORTS = {
-    "api.py",
-}
+# Files that still import OCP: none now. (api.py promises plugin authors that shapes are OCP shapes, but makes
+# them through the kernel; a plugin that imports OCP itself needs the OpenCascade kernel.)
+OCP_IMPORTS: set[str] = set()
 
 # TopoDS_Shape's methods: code calling these on a shape assumes the shape is OpenCascade's
 SHAPE_METHODS = {
@@ -36,8 +35,7 @@ SHAPE_METHODS = {
 }
 
 # How many such calls each file may still make
-SHAPE_METHOD_CALLS = {
-}
+SHAPE_METHOD_CALLS: dict[str, int] = {}
 
 
 # Names on the kernel module that are OCP's, or convert to and from OCP's types
@@ -45,9 +43,7 @@ KERNEL_OCP_NAME = re.compile(r"^(gp_|Geom|TopAbs|TopTools|TopoDS|TopExp|TopLoc|B
                              r"ShapeAnalysis|STEP|Stl|IFSelect|_caster$|_as_|_pnt$|_dir$|_vec$|_np$)")
 
 # How many such uses each file may still make
-KERNEL_OCP_NAMES = {
-    "api.py": 9,
-}
+KERNEL_OCP_NAMES: dict[str, int] = {}
 
 
 def _sources():
