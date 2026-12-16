@@ -4,7 +4,7 @@ Python bindings for [springrep](https://github.com/springcraft-ai/springrep), an
 boundary-representation geometry kernel in safe Rust.
 
 ```python
-import springrep as sr
+import springrep_py as sr
 
 base = sr.Frame((0, 0, 0), (0, 0, 1), (1, 0, 0))
 below = sr.Frame((0, 0, -1), (0, 0, 1), (1, 0, 0))
@@ -28,6 +28,9 @@ maturin develop --release        # or: maturin build --release
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`, as springrep's is.
+
+It imports as `springrep_py`, leaving the name `springrep` to any official bindings from springrep's
+authors.
 
 This package is developed inside FreeShape for now (`bindings/springrep-py`) and has no FreeShape
 code in it, so it can move to a repository of its own.

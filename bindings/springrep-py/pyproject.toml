@@ -16,5 +16,5 @@ classifiers = [
 ]
 
 [tool.maturin]
-module-name = "springrep"
+module-name = "springrep_py"
 features = ["pyo3/extension-module"]

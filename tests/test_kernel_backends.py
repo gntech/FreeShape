@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _have_springrep():
     try:
-        import springrep  # noqa: F401
+        import springrep_py  # noqa: F401
         return True
     except ImportError:
         return False

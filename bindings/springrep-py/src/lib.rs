@@ -21,7 +21,7 @@ use ::springrep::profile::{NamedSegment, Profile as SProfile, ProfileLoop, Segme
 use ::springrep::topo::{Brep as SBrep, EdgeId, FaceId, SolidId, VertexId};
 use ::springrep::{blend, boolean, check, codec, measure, primitive, step, sweep};
 
-create_exception!(springrep, SpringrepError, PyValueError, "A springrep operation failed.");
+create_exception!(springrep_py, SpringrepError, PyValueError, "A springrep operation failed.");
 
 fn err(e: ::springrep::Error) -> PyErr {
     SpringrepError::new_err(e.to_string())
@@ -54,7 +54,7 @@ fn t2(v: Vec2) -> (f64, f64) {
 // ------------------------------------------------------------------------------------------------ Frame
 
 /// A right-handed frame: an origin and three unit axes.
-#[pyclass(frozen, module = "springrep")]
+#[pyclass(frozen, module = "springrep_py")]
 #[derive(Clone)]
 struct Frame {
     f: SFrame,
@@ -98,7 +98,7 @@ impl Frame {
 // ------------------------------------------------------------------------------------------------ Transform
 
 /// A rigid motion.
-#[pyclass(frozen, module = "springrep")]
+#[pyclass(frozen, module = "springrep_py")]
 #[derive(Clone)]
 struct Transform {
     t: STransform,
@@ -172,7 +172,7 @@ fn seg_tuple<'py>(py: Python<'py>, g: &Geom, names: &BTreeSet<String>) -> PyResu
 }
 
 /// A planar profile in sketch coordinates: an outline and holes, each a closed loop of segments.
-#[pyclass(frozen, module = "springrep")]
+#[pyclass(frozen, module = "springrep_py")]
 #[derive(Clone)]
 struct Profile {
     p: SProfile,
@@ -211,7 +211,7 @@ impl Profile {
 }
 
 /// A planar region of lines and arcs, which regions combine with: union, difference, intersection.
-#[pyclass(frozen, module = "springrep")]
+#[pyclass(frozen, module = "springrep_py")]
 #[derive(Clone)]
 struct Region {
     r: SRegion,
@@ -310,7 +310,7 @@ impl Region {
 // ------------------------------------------------------------------------------------------------ Brep
 
 /// Solids: exact geometry under topology. Immutable; operations return new ones.
-#[pyclass(frozen, module = "springrep")]
+#[pyclass(frozen, module = "springrep_py")]
 struct Brep {
     b: SBrep,
 }
@@ -729,7 +729,7 @@ fn from_bytes(data: &[u8]) -> PyResult<Vec<Brep>> {
         .ok_or_else(|| SpringrepError::new_err("not springrep's encoding"))
 }
 
-#[pymodule(name = "springrep")]
+#[pymodule(name = "springrep_py")]
 fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("VERSION", ::springrep::VERSION)?;
     m.add("SpringrepError", m.py().get_type::<SpringrepError>())?;

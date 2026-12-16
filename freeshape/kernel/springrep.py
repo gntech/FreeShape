@@ -24,7 +24,7 @@ import itertools
 import math
 
 import numpy as np
-import springrep as sr
+import springrep_py as sr
 
 from .types import (  # noqa: F401  (shared by every backend)
     KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
