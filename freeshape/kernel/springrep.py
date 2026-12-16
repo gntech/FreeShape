@@ -2481,3 +2481,24 @@ def face_edge_indices(shape, face_indices):
     at = {e: k for k, e in enumerate(body.b.edge_ids())}
     fids = body.b.face_ids()
     return {at[e] for fi in face_indices if 0 <= fi < len(fids) for e in _face_edges(body, fids[fi])}
+
+
+def edge_sample(edge, n) -> np.ndarray:
+    """n points along an edge, evenly spaced in its parameter, from one end to the other."""
+    return _edge_at(edge, np.linspace(0.0, 1.0, int(n)))[0]
+
+
+def unplaced_key(shape) -> int:
+    """shape_key() ignoring where the shape is placed: a moved copy of a face keeps the original's key. springrep
+    keeps a face's name through moves and the features after it, so a named face's key is its name."""
+    if isinstance(shape, Sub) and shape.kind == "face":
+        names = shape.body.b.face_names(shape.i)
+        if names:
+            return hash(("springrep face", tuple(names)))
+    return shape_key(shape)
+
+
+def surface_handle(face):
+    """None: springrep's faces carry no shared surface object to compare with `is` (naming compares surfaces by
+    their equations, and moved faces by unplaced_key)."""
+    return None
