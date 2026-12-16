@@ -8,10 +8,10 @@ others here to call patch this module itself.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
 
 import numpy as np
 
+from .types import KernelError, Plane, std_plane, Mesh  # noqa: F401  (shared by every backend)
 from OCP.gp import gp_Pnt, gp_Vec, gp_Dir, gp_Ax1, gp_Ax2, gp_Ax3, gp_Pln, gp_Circ, gp_Trsf
 from OCP.BRepBuilderAPI import (
     BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform,
@@ -65,63 +65,7 @@ _as_wire = _caster("Wire")
 _as_shell = _caster("Shell")
 
 
-class KernelError(Exception):
-    """A geometry operation failed (shown to the user as a red feature)."""
-
-
-# --------------------------------------------------------------------------- planes
-
-@dataclass
-class Plane:
-    """A sketch / datum plane: origin plus orthonormal x, y, normal axes."""
-    origin: np.ndarray
-    xdir: np.ndarray
-    normal: np.ndarray
-
-    @property
-    def ydir(self) -> np.ndarray:
-        # used for every sketch point drawn on screen, so remember it (re-worked out if the axes change)
-        key = (np.asarray(self.normal, float).tobytes(), np.asarray(self.xdir, float).tobytes())
-        hit = self.__dict__.get("_ydir")
-        if hit is None or hit[0] != key:
-            hit = (key, np.cross(self.normal, self.xdir))
-            self.__dict__["_ydir"] = hit
-        return hit[1]
-
-    def to_world(self, u, v) -> np.ndarray:
-        return self.origin + u * self.xdir + v * self.ydir
-
-    def to_local(self, p) -> tuple[float, float]:
-        d = np.asarray(p, float) - self.origin
-        return float(d @ self.xdir), float(d @ self.ydir)
-
-    def gp_ax3(self) -> gp_Ax3:
-        return gp_Ax3(_pnt(self.origin), _dir(self.normal), _dir(self.xdir))
-
-    def offset(self, dist: float, flip: bool = False) -> "Plane":
-        n = -self.normal if flip else self.normal
-        xd = self.xdir if not flip else self.xdir
-        return Plane(self.origin + dist * self.normal, xd.copy(), n.copy())
-
-    def to_dict(self):
-        return {"o": self.origin.tolist(), "x": self.xdir.tolist(), "n": self.normal.tolist()}
-
-    @staticmethod
-    def from_dict(d):
-        return Plane(np.array(d["o"], float), np.array(d["x"], float), np.array(d["n"], float))
-
-
-def std_plane(name: str) -> Plane:
-    """Onshape's default planes. Top = XY, Front = XZ, Right = YZ (Z up)."""
-    o = np.zeros(3)
-    if name == "Top":
-        return Plane(o, np.array([1.0, 0, 0]), np.array([0, 0, 1.0]))
-    if name == "Front":
-        return Plane(o, np.array([1.0, 0, 0]), np.array([0, -1.0, 0]))
-    if name == "Right":
-        return Plane(o, np.array([0, 1.0, 0]), np.array([1.0, 0, 0]))
-    raise KeyError(name)
-
+# --------------------------------------------------------------------------- points, directions and planes as OpenCascade's
 
 def _pnt(p) -> gp_Pnt:
     return gp_Pnt(float(p[0]), float(p[1]), float(p[2]))
@@ -129,6 +73,11 @@ def _pnt(p) -> gp_Pnt:
 
 def _dir(v) -> gp_Dir:
     return gp_Dir(float(v[0]), float(v[1]), float(v[2]))
+
+
+def _ax3(plane) -> gp_Ax3:
+    """A Plane as OpenCascade's axis system: its origin, normal and x direction."""
+    return gp_Ax3(_pnt(plane.origin), _dir(plane.normal), _dir(plane.xdir))
 
 
 def _vec(v) -> gp_Vec:
@@ -485,7 +434,7 @@ def tangent_at_middle(edge):
 
 def plane_square(plane: Plane, half):
     """A square of a plane, 2·half across, centred on its origin."""
-    return BRepBuilderAPI_MakeFace(gp_Pln(plane.gp_ax3()), -half, half, -half, half).Face()
+    return BRepBuilderAPI_MakeFace(gp_Pln(_ax3(plane)), -half, half, -half, half).Face()
 
 
 def line_edge(p, d, t0, t1):
@@ -1068,7 +1017,7 @@ def text_extent(text, font="Arial", size=10.0, bold=False, italic=False):
 def make_sketch_edges(plane: Plane, curves) -> list:
     """curves: list of dicts {'type': 'line'|'circle'|'arc', ...} in sketch (u, v) coordinates."""
     out = []
-    ax3 = plane.gp_ax3()
+    ax3 = _ax3(plane)
     for c in curves:
         try:
             if c["type"] == "line":
@@ -1151,7 +1100,7 @@ def sketch_regions(plane: Plane, curves) -> list:
     vs = [p[1] for p in pts]
     margin = max(max(us) - min(us), max(vs) - min(vs), 1.0) * 0.5 + 10
     u0, u1, v0, v1 = min(us) - margin, max(us) + margin, min(vs) - margin, max(vs) + margin
-    big = BRepBuilderAPI_MakeFace(gp_Pln(plane.gp_ax3()), u0, u1, v0, v1).Face()
+    big = BRepBuilderAPI_MakeFace(gp_Pln(_ax3(plane)), u0, u1, v0, v1).Face()
     sp = BRepAlgoAPI_Splitter()
     sp.SetArguments(_list([big]))
     sp.SetTools(_list(edges_))
@@ -1200,7 +1149,7 @@ def _place_text(plane: Plane, c):
     t_mov = gp_Trsf()
     t_mov.SetTranslation(gp_Vec(float(c["p"][0]), float(c["p"][1]), 0.0))
     t_pl = gp_Trsf()
-    t_pl.SetDisplacement(gp_Ax3(), plane.gp_ax3())        # sketch (u, v) -> the sketch plane in 3D
+    t_pl.SetDisplacement(gp_Ax3(), _ax3(plane))        # sketch (u, v) -> the sketch plane in 3D
     return BRepBuilderAPI_Transform(shp, t_pl.Multiplied(t_mov.Multiplied(t_rot)), True).Shape()
 
 
@@ -1465,7 +1414,7 @@ def termination_plane(pl: Plane, offset=0.0, start_point=None, size=1e4):
             side = -1.0
         o = o + n * side * float(offset)
     p2 = Plane(o, pl.xdir, n)
-    return BRepBuilderAPI_MakeFace(gp_Pln(p2.gp_ax3()), -size, size, -size, size).Face()
+    return BRepBuilderAPI_MakeFace(gp_Pln(_ax3(p2)), -size, size, -size, size).Face()
 
 
 def keep_piece_from(long_body, tool, seed) -> object:
@@ -2727,18 +2676,6 @@ def offset_surface(face, distance):
 
 # --------------------------------------------------------------------------- tessellation
 
-@dataclass
-class Mesh:
-    verts: np.ndarray        # (n,3) float32
-    normals: np.ndarray      # (n,3) float32
-    tris: np.ndarray         # (m,3) uint32
-    tri_face: np.ndarray     # (m,) face index for each triangle
-    face_ranges: list = field(default_factory=list)   # per face (tri_start, tri_end)
-    edge_polys: list = field(default_factory=list)    # per edge (k,3) polyline
-    vertices: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), np.float32))   # shape vertices, in order
-    face_edges: list = field(default_factory=list)    # per face: indices (into edge_polys) of its boundary edges
-
-
 def default_deflection(shape) -> float:
     """Linear mesh tolerance used for display: 0.1 % of the part's size."""
     lo, hi = bbox(shape)
@@ -3005,7 +2942,7 @@ def plane_section(shape, plane: "Plane") -> list:
     """The edges where `shape` (a face, a part …) crosses the plane."""
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
     try:
-        sec = BRepAlgoAPI_Section(shape, gp_Pln(plane.gp_ax3()))
+        sec = BRepAlgoAPI_Section(shape, gp_Pln(_ax3(plane)))
         sec.Build()
         if not sec.IsDone():
             return []
@@ -3776,7 +3713,7 @@ def section_cut(shape, p0, n):
     lo, hi = bbox(shape)
     size = float(np.linalg.norm(hi - lo)) * 2 + 10
     pl = Plane(p0, _any_perp(n), n)
-    tool = BRepBuilderAPI_MakeFace(gp_Pln(pl.gp_ax3()), -size, size, -size, size).Face()
+    tool = BRepBuilderAPI_MakeFace(gp_Pln(_ax3(pl)), -size, size, -size, size).Face()
     keep = []
     for sol in solids(shape) or [shape]:
         sp = BRepAlgoAPI_Splitter()
@@ -3881,7 +3818,7 @@ def split_by_plane(shape, plane: Plane):
     size = float(np.linalg.norm(hi - lo)) * 2 + 10
     c = plane.origin + ((lo + hi) / 2 - plane.origin) - (((lo + hi) / 2 - plane.origin) @ plane.normal) * plane.normal
     u0, v0 = plane.to_local(c)
-    tool = BRepBuilderAPI_MakeFace(gp_Pln(plane.gp_ax3()), u0 - size, u0 + size, v0 - size, v0 + size).Face()
+    tool = BRepBuilderAPI_MakeFace(gp_Pln(_ax3(plane)), u0 - size, u0 + size, v0 - size, v0 + size).Face()
     sp = BRepAlgoAPI_Splitter()
     sp.SetArguments(_list([shape]))
     sp.SetTools(_list([tool]))
@@ -3900,7 +3837,7 @@ def plane_face(plane: Plane, around, size):
     around = np.asarray(around, float)
     c = around - ((around - plane.origin) @ plane.normal) * plane.normal
     u0, v0 = plane.to_local(c)
-    return BRepBuilderAPI_MakeFace(gp_Pln(plane.gp_ax3()), u0 - size, u0 + size, v0 - size, v0 + size).Face()
+    return BRepBuilderAPI_MakeFace(gp_Pln(_ax3(plane)), u0 - size, u0 + size, v0 - size, v0 + size).Face()
 
 
 def extended_face(face, size):
@@ -5445,7 +5382,7 @@ def section_caps(shape, plane: Plane):
     if d0 - size > 0 or d0 + size < 0:
         return []                                  # plane misses the part entirely
     u0, v0 = plane.to_local(c)
-    big = BRepBuilderAPI_MakeFace(gp_Pln(plane.gp_ax3()), u0 - size, u0 + size, v0 - size, v0 + size).Face()
+    big = BRepBuilderAPI_MakeFace(gp_Pln(_ax3(plane)), u0 - size, u0 + size, v0 - size, v0 + size).Face()
     try:
         common_ = BRepAlgoAPI_Common(shape, big)
         common_.Build()
