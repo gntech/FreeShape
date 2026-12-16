@@ -4117,14 +4117,15 @@ def cylinder(base, direction, radius, height):
     return BRepPrimAPI_MakeCylinder(ax, float(radius), float(height)).Shape()
 
 
-def polygon_face(points):
-    """The flat face inside the closed polygon through `points` (in order)."""
+def polygon_face(points, only_plane=True):
+    """The flat face inside the closed polygon through `points` (in order). only_plane=False lets OCC look for the
+    surface without assuming it's a plane (the face comes out the same for a flat polygon)."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
     poly = BRepBuilderAPI_MakePolygon()
     for q in points:
         poly.Add(_pnt(q))
     poly.Close()
-    return BRepBuilderAPI_MakeFace(poly.Wire(), True).Face()
+    return BRepBuilderAPI_MakeFace(poly.Wire(), only_plane).Face()
 
 
 def prism_from_points(points, vec):
@@ -4516,6 +4517,211 @@ def closest_point(a, b):
     if not dist.IsDone() or dist.NbSolution() < 1:
         return None
     return _np(dist.PointOnShape1(1))
+
+
+# --------------------------------------------------------------------------- thicken, enclose, helix, fill, fit
+# (moved over from more_features.py as they were)
+
+def thicken_simple(shape, t):
+    """A face or sheet made into a solid t thick along its normal (against it if t < 0); None if that fails. The
+    solid may come out inside out."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
+    mk = BRepOffsetAPI_MakeThickSolid()
+    mk.MakeThickSolidBySimple(shape, t)
+    mk.Build()
+    return mk.Shape() if mk.IsDone() else None
+
+
+def offset_sheet(shape, d):
+    """A face or sheet moved d along its normal; None if that fails."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape
+    mo = BRepOffsetAPI_MakeOffsetShape()
+    mo.PerformBySimple(shape, d)
+    return mo.Shape() if mo.IsDone() else None
+
+
+def enclosed_volumes(shapes):
+    """The shape of the volumes closed off between surfaces and solids that meet or cross; None if that fails."""
+    from OCP.BOPAlgo import BOPAlgo_MakerVolume
+    mv = BOPAlgo_MakerVolume()
+    mv.SetArguments(_list(shapes))
+    mv.SetIntersect(True)
+    mv.SetRunParallel(True)
+    mv.Perform()
+    return None if mv.HasErrors() else mv.Shape()
+
+
+def box_between(lo, hi):
+    """The box with opposite corners lo and hi."""
+    return BRepPrimAPI_MakeBox(gp_Pnt(*lo), gp_Pnt(*hi)).Shape()
+
+
+def grow_flat_face(face, d):
+    """A flat face with its outer boundary grown outwards by d all round (None for curved faces)."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
+    from OCP.BRepTools import BRepTools
+    from OCP.GeomAbs import GeomAbs_Intersection
+    if planar_face_plane(face) is None:
+        return None
+    area = face_info(face)["area"]
+    for sign in (1, -1):
+        try:
+            mo = BRepOffsetAPI_MakeOffset(BRepTools.OuterWire_s(face), GeomAbs_Intersection)
+            mo.Perform(sign * d)
+            g = _face_on_surface(face, mo.Shape())
+            if face_info(g)["area"] > area:
+                return g
+        except Exception:
+            continue
+    return None
+
+
+def _face_on_surface(face, wire):
+    """A face on `face`'s surface bounded by `wire`, the same way round as `face`."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.TopoDS import TopoDS
+    if wire.ShapeType().name == "TopAbs_WIRE":
+        w = TopoDS.Wire(wire) if hasattr(TopoDS, "Wire") else TopoDS.Wire_s(wire)
+    else:
+        w = make_wire(edges(wire))
+    mk = BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(face), w)
+    g = mk.Face()
+    from OCP.ShapeFix import ShapeFix_Face
+    fx = ShapeFix_Face(g)
+    fx.Perform()
+    g = fx.Face()
+    if face.Orientation() != g.Orientation():
+        r = g.Reversed()
+        g = TopoDS.Face(r) if hasattr(TopoDS, "Face") else TopoDS.Face_s(r)
+    return g
+
+
+def helix_wire(origin, axis, radius, turns, pitch, start_dir=None, start_angle=0.0, left=False):
+    """A helix starting at origin + radius·start_dir (turned by start_angle°), climbing along axis."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.BRepLib import BRepLib
+    from OCP.Geom import Geom_CylindricalSurface
+    from OCP.Geom2d import Geom2d_Line
+    from OCP.gp import gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
+    if radius <= 0:
+        raise KernelError("Radius must be more than 0")
+    z = np.asarray(axis, float) / np.linalg.norm(axis)
+    x = np.asarray(start_dir, float) if start_dir is not None else np.cross(z, [0, 0, 1] if abs(z[2]) < .9 else [1, 0, 0])
+    x = x - (x @ z) * z
+    x /= np.linalg.norm(x)
+    ax = gp_Ax3(gp_Pnt(*[float(c) for c in origin]), gp_Dir(*z), gp_Dir(*x))
+    surf = Geom_CylindricalSurface(ax, float(radius))
+    a0 = math.radians(start_angle)
+    du = -2 * math.pi if left else 2 * math.pi
+    line = Geom2d_Line(gp_Pnt2d(a0, 0.0), gp_Dir2d(du, pitch))
+    length = turns * math.hypot(2 * math.pi, pitch)          # in the (u, v) parameter plane
+    e = BRepBuilderAPI_MakeEdge(line, surf, 0.0, length).Edge()
+    BRepLib.BuildCurves3d_s(e)
+    return make_wire([e])
+
+
+def fill_face(bounds, continuity="position", points=()):
+    """A surface patch over a closed loop of edges: bounds = [(edge, the face it borders or None)]. "tangent"
+    makes it meet those faces smoothly (edges with no single face next to them — sketch curves, edges between two
+    faces of a solid — are just met). `points`: places it must pass through."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
+    from OCP.BRepTools import BRepTools_WireExplorer
+    from OCP.GeomAbs import GeomAbs_C0, GeomAbs_G1
+    from OCP.gp import gp_Pnt
+    uniq = []
+    for e, face in bounds:
+        if not any(e.IsSame(u) for u, _f in uniq):
+            uniq.append((e, face))
+    if not uniq:
+        raise KernelError("Pick the edges or sketch curves around the area to fill")
+    try:
+        wire = make_wire([e for e, _f in uniq])
+    except KernelError:
+        raise KernelError("The edges must join up into one closed loop")
+    from OCP.BRep import BRep_Tool
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS_Vertex
+    v1, v2 = TopoDS_Vertex(), TopoDS_Vertex()
+    TopExp.Vertices_s(wire, v1, v2)
+    closed = BRep_Tool.IsClosed_s(wire) or (not v1.IsNull() and not v2.IsNull() and (
+        v1.IsSame(v2) or BRep_Tool.Pnt_s(v1).Distance(BRep_Tool.Pnt_s(v2)) < 1e-4))
+    if not closed or len(edges(wire)) != len(uniq):
+        raise KernelError("The edges must join up into one closed loop (a gap or a stray edge is in the way)")
+
+    def support(e):
+        mid = np.asarray(edge_info(e)["c"], float)
+        for u, face in uniq:
+            if u.IsSame(e) or np.linalg.norm(np.asarray(edge_info(u)["c"], float) - mid) < 1e-6:
+                return face
+        return None
+    mf = BRepOffsetAPI_MakeFilling()
+    ex = BRepTools_WireExplorer(wire)
+    while ex.More():
+        e = ex.Current()
+        face = support(e) if continuity == "tangent" else None
+        if face is not None:
+            mf.Add(e, face, GeomAbs_G1, True)
+        else:
+            mf.Add(e, GeomAbs_C0, True)
+        ex.Next()
+    for q in points:
+        mf.Add(gp_Pnt(*[float(x) for x in q]))
+    try:
+        mf.Build()
+        if not mf.IsDone():
+            raise RuntimeError
+        got = faces(mf.Shape())
+    except Exception:
+        raise KernelError("Couldn't fill this loop" + (" with tangency — try Position" if continuity == "tangent"
+                                                          else ""))
+    if not got:
+        raise KernelError("Couldn't fill this loop")
+    return got[0]
+
+
+MAX_FIT_POINTS = 2000
+
+
+def fit_surface(points, tolerance=0.1):
+    """A smooth surface fitted through points (three or more, not all in a line), trimmed to the rectangle of its
+    own (u, v) they span — so it can reach a little past the outermost points at the corners. Returns (face, the
+    furthest any point is from it)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.GeomPlate import GeomPlate_BuildPlateSurface, GeomPlate_MakeApprox, GeomPlate_PointConstraint
+    from OCP.gp import gp_Pnt
+    pts = np.unique(np.round(np.asarray(points, float).reshape(-1, 3), 9), axis=0)
+    if len(pts) < 3:
+        raise KernelError("Pick at least three points (or a mesh) for the surface to go through")
+    c = pts.mean(axis=0)
+    sv = np.linalg.svd(pts - c, compute_uv=False)
+    if sv[1] < 1e-6 * max(sv[0], 1e-12):
+        raise KernelError("The points are all in a line: a surface needs them to spread out")
+    if len(pts) > MAX_FIT_POINTS:                    # a dense mesh: an even sample is plenty, and much quicker
+        pts = pts[np.linspace(0, len(pts) - 1, MAX_FIT_POINTS).astype(int)]
+    bps = GeomPlate_BuildPlateSurface(3, 15, 2)
+    for q in pts:
+        bps.Add(GeomPlate_PointConstraint(gp_Pnt(*q), 0))
+    try:
+        bps.Perform()
+        tol = max(float(tolerance), 1e-6)
+        surf = GeomPlate_MakeApprox(bps.Surface(), tol * 0.1, 30, 8, tol * 0.1, 0).Surface()
+    except Exception:
+        raise KernelError("Couldn't fit a surface through these points")
+    us, vs, dev = [], [], 0.0
+    for q in pts:
+        pr = GeomAPI_ProjectPointOnSurf(gp_Pnt(*q), surf)
+        if pr.NbPoints() == 0:
+            continue
+        u, v = pr.LowerDistanceParameters()
+        us.append(u)
+        vs.append(v)
+        dev = max(dev, pr.LowerDistance())
+    if len(us) < 3 or max(us) - min(us) < 1e-12 or max(vs) - min(vs) < 1e-12:
+        raise KernelError("Couldn't fit a surface through these points")
+    face = BRepBuilderAPI_MakeFace(surf, min(us), max(us), min(vs), max(vs), 1e-6).Face()
+    return face, dev
 
 
 # --------------------------------------------------------------------------- modelled threads
