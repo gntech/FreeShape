@@ -37,7 +37,6 @@ OCP_IMPORTS = {
     "plugin_examples/timing_pulley.py",
     "selection_tools.py",
     "sheetmetal.py",
-    "stdparts.py",
 }
 
 # TopoDS_Shape's methods: code calling these on a shape assumes the shape is OpenCascade's

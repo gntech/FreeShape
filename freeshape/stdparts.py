@@ -111,15 +111,7 @@ def check(spec):
 # --------------------------------------------------------------------------- solids
 def _prism(pts, z0, h):
     """A straight prism from a polygon in XY, from z0 up h."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeFace
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.gp import gp_Pnt, gp_Vec
-    poly = BRepBuilderAPI_MakePolygon()
-    for x, y in pts:
-        poly.Add(gp_Pnt(float(x), float(y), float(z0)))
-    poly.Close()
-    face = BRepBuilderAPI_MakeFace(poly.Wire(), True).Face()
-    return BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, float(h))).Shape()
+    return K.prism_from_points([(x, y, z0) for x, y in pts], (0, 0, h))
 
 
 def _hex_prism(af, h, z0=0.0, turn=0.0):
@@ -131,9 +123,7 @@ def _hex_prism(af, h, z0=0.0, turn=0.0):
 
 
 def _cone(r0, r1, z0, h):
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
-    from OCP.gp import gp_Ax2, gp_Pnt, gp_Dir
-    return BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, z0), gp_Dir(0, 0, 1)), r0, r1, h).Shape()
+    return K.cone((0, 0, z0), (0, 0, 1), r0, r1, h)
 
 
 _CACHE: dict = {}
