@@ -12,9 +12,8 @@ def _deps_ok():
 def _self_test(out_path):
     """Quick check that the geometry engine and the display libraries load (used after building the .exe)."""
     try:
-        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
         from freeshape import kernel as K
-        box = BRepPrimAPI_MakeBox(10, 20, 30).Shape()
+        box = K.box(10, 20, 30)
         m = K.tessellate(box)
         from PySide6.QtWidgets import QApplication  # noqa: F401
         from PySide6 import QtOpenGLWidgets, QtSvg  # noqa: F401

@@ -15,7 +15,7 @@ from OCP.BRepBuilderAPI import (
     BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform,
     BRepBuilderAPI_MakeWire,
 )
-from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeBox
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse, BRepAlgoAPI_Cut, BRepAlgoAPI_Common, BRepAlgoAPI_Splitter
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet, BRepFilletAPI_MakeChamfer
 from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
@@ -876,6 +876,11 @@ def _vertices_np(shape):
 
 
 # --------------------------------------------------------------------------- solid features
+
+def box(dx, dy, dz):
+    """A dx × dy × dz box with one corner at the origin."""
+    return BRepPrimAPI_MakeBox(float(dx), float(dy), float(dz)).Shape()
+
 
 def _any_touch(shapes) -> bool:
     """Might any two of these touch, going by their boxes? (The letters of a text don't.)"""

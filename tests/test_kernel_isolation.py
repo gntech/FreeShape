@@ -21,7 +21,6 @@ KERNEL_DIRS = {"kernel"}
 
 # Files that still import OCP. api.py hands OCP to plugin authors, so it is a public interface and keeps it.
 OCP_IMPORTS = {
-    "__main__.py",
     "api.py",
     "assembly.py",
     "body_options.py",
