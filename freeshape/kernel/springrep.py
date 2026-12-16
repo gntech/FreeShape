@@ -361,6 +361,8 @@ def _sweep_all(profile_faces, sweep_one, what):
         raise KernelError(f"Select sketch regions to {what}")
     parts = []
     for f in profile_faces:
+        if isinstance(f, Sub) and f.kind == "face":
+            f = _face_as_region(f)                        # a flat face of a solid sweeps as a region
         if not isinstance(f, SketchFace):
             raise KernelError(f"springrep backend: only sketch regions can be {what}d yet")
         for prof in f.region.profiles():
@@ -852,6 +854,8 @@ def tessellate(shape, lin_defl=None, ang_defl=0.2) -> Mesh:
         return Mesh(v, nrm, t, np.zeros(len(t), np.int32), [(0, len(t))],
                     [discretize_edge(e, lin_defl).astype(np.float32) for e in es],
                     vertex_points(shape).astype(np.float32), [list(range(len(es)))])
+    if isinstance(shape, Sub) and shape.kind == "face":
+        return _face_mesh(shape, lin_defl)
     body = _body(shape)
     b = body.b
     per_face = {f: (pos, nor, tri) for f, pos, nor, tri in b.display(float(lin_defl))}
@@ -1217,6 +1221,8 @@ def transformed(shape, trsf):
         return compound([transformed(x, M) for x in shape.items])
     if isinstance(shape, SketchWire):
         return SketchWire(transformed(shape.face, M), shape.loop)
+    if isinstance(shape, Sub) and shape.kind == "face":
+        return transformed(_face_as_region(shape), M)          # a flat face, moved, is a region of its own
     if isinstance(shape, Point):
         return Point(M[:3, :3] @ shape.p + M[:3, 3])
     return Body(_body(shape).b.affine(M[:3, :3].tolist(), tuple(M[:3, 3])))
@@ -2234,3 +2240,95 @@ def _sharpened(region, d):
                     break
         loops.append(loop)
     return sr.Region(loops)
+
+
+@_k
+def revolve_shape(shape, axis_p, axis_d, angle_rad):
+    """A flat region (a sketch's, or a flat face of a solid) swept round the axis through axis_p along axis_d by
+    angle_rad radians."""
+    items = shape.items if isinstance(shape, Group) else [shape]
+    faces_ = [_face_as_region(f) for x in items for f in faces(x)]
+    if not faces_:
+        raise NotSupported(f"springrep backend: only flat regions can be revolved yet, not "
+                           f"{shape_type(shape)}s")
+    whole = abs(angle_rad) >= math.tau - 1e-9
+    feat = _feature("revolve")
+    parts = [sr.revolve(prof, _plane_frame(f.plane), tuple(map(float, axis_p)), tuple(map(float, axis_d)),
+                        math.tau if whole else float(angle_rad), feat)
+             for f in faces_ for prof in f.region.profiles()]
+    return Body(parts[0] if len(parts) == 1 else sr.union_all(parts))
+
+
+@_k
+def sweep(profile_faces, path_wire, control=None):
+    """Each profile swept along the path (holes in a profile become tunnels), joined."""
+    if not profile_faces:
+        raise KernelError("Select a profile to sweep")
+    mode = (control or {}).get("mode", "none")
+    if mode != "none":
+        raise NotSupported(f"springrep backend: the {mode} sweep control isn't supported yet")
+    return fuse_all([pipe_shell(path_wire, _face_as_region(f)) for f in profile_faces])
+
+
+def split_network(wires):
+    """Curves for a surface that branch: cut the network at every junction (a point where three or more curves
+    meet), giving one wire per run between junctions — so a + of four arms gives four. Curves that don't branch
+    come back unchanged (the same wires). (Curves that cross without meeting at an end aren't split yet.)"""
+    es = [e for w in wires for e in edges(w)]
+    if len(es) < 2:
+        return wires
+    tol = 10 * _join_tol(es)
+    nodes = []
+
+    def node(p):
+        for k, q in enumerate(nodes):
+            if np.linalg.norm(p - q) < tol:
+                return k
+        nodes.append(p)
+        return len(nodes) - 1
+    ends = [tuple(node(p) for p in _ends(e)) for e in es]
+    at = {}
+    for i, (a, b) in enumerate(ends):
+        at.setdefault(a, []).append(i)
+        if b != a:
+            at.setdefault(b, []).append(i)
+    if max(len(v) for v in at.values()) <= 2:
+        return wires
+    seen, out = set(), []
+
+    def walk(i, v):
+        run, cur = [i], i
+        while True:
+            a, b = ends[cur]
+            v = b if a == v else a
+            nb = [x for x in at[v] if x != cur]
+            if len(at[v]) != 2 or not nb or nb[0] in seen or nb[0] in run:
+                return run
+            cur = nb[0]
+            seen.add(cur)
+            run.append(cur)
+    for i in range(len(es)):
+        if i in seen:
+            continue
+        seen.add(i)
+        a, b = ends[i]
+        run = [i] if a == b else list(reversed(walk(i, b)[1:])) + walk(i, a)
+        out.append(Chain([es[k] for k in run]))
+    return out or wires
+
+
+def _face_mesh(face: Sub, lin_defl) -> Mesh:
+    """One face of a solid, meshed on its own (its share of the solid's mesh)."""
+    b = face.body.b
+    for f, pos, nor, tri in b.display(float(lin_defl)):
+        if f == face.i:
+            v = np.frombuffer(pos, np.float32).reshape(-1, 3)
+            t = np.frombuffer(tri, np.uint32).reshape(-1, 3)
+            break
+    else:
+        v, nor, t = np.zeros((0, 3), np.float32), b"", np.zeros((0, 3), np.uint32)
+    es = _face_edges(face.body, face.i)
+    return Mesh(v, np.frombuffer(nor, np.float32).reshape(-1, 3), t.astype(np.uint32), np.zeros(len(t), np.int32),
+                [(0, len(t))],
+                [np.array(b.edge_points(e, float(lin_defl), EDGE_ANGLE), np.float32).reshape(-1, 3) for e in es],
+                vertex_points(face).astype(np.float32), [list(range(len(es)))])
