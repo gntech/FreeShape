@@ -25,7 +25,10 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.GCPnts import GCPnts_QuasiUniformDeflection, GCPnts_TangentialDeflection
 from OCP.GC import GC_MakeArcOfCircle
 from OCP.GeomAbs import GeomAbs_Plane, GeomAbs_Line, GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_C1
-from OCP.TopAbs import TopAbs_FACE, TopAbs_EDGE, TopAbs_SOLID, TopAbs_REVERSED, TopAbs_VERTEX
+from OCP.TopAbs import (
+    TopAbs_FACE, TopAbs_EDGE, TopAbs_SOLID, TopAbs_REVERSED, TopAbs_VERTEX, TopAbs_COMPOUND, TopAbs_COMPSOLID,
+    TopAbs_SHELL, TopAbs_WIRE, TopAbs_SHAPE,
+)
 from OCP.TopExp import TopExp_Explorer, TopExp
 from OCP.TopoDS import TopoDS, TopoDS_Compound
 try:
@@ -200,6 +203,130 @@ def clean(shape):
         return u.Shape()
     except Exception:
         return shape
+
+
+# --------------------------------------------------------------------------- shape identity and kind
+# Outside the kernel shapes are opaque handles: the app asks these rather than calling the shape's own methods.
+
+_SHAPE_TYPE_NAMES = {
+    TopAbs_COMPOUND: "compound", TopAbs_COMPSOLID: "compsolid", TopAbs_SOLID: "solid", TopAbs_SHELL: "shell",
+    TopAbs_FACE: "face", TopAbs_WIRE: "wire", TopAbs_EDGE: "edge", TopAbs_VERTEX: "vertex", TopAbs_SHAPE: "shape",
+}
+
+
+def same(a, b) -> bool:
+    """The same piece of topology in the same place (its orientation may differ)."""
+    return a.IsSame(b)
+
+
+def equal(a, b) -> bool:
+    """same(a, b), and with the same orientation."""
+    return a.IsEqual(b)
+
+
+def is_null(shape) -> bool:
+    """An empty shape: no topology at all."""
+    return shape.IsNull()
+
+
+def shape_type(shape) -> str:
+    """compound, compsolid, solid, shell, face, wire, edge, vertex (or shape)."""
+    return _SHAPE_TYPE_NAMES[shape.ShapeType()]
+
+
+def shape_key(shape) -> int:
+    """A hash that agrees with same(): shapes that are the same have the same key (others may share one too)."""
+    return hash(shape)
+
+
+def unplaced_key(shape) -> int:
+    """shape_key() ignoring where the shape is placed: a moved copy of a face keeps the original's key."""
+    return hash(shape.Located(TopLoc_Location()))
+
+
+def surface_handle(face):
+    """The surface a face lies on, as an object to compare with `is`: faces trimmed out of one face by a boolean
+    or a fillet usually share it. None if there is none."""
+    try:
+        return BRep_Tool.Surface_s(face)
+    except Exception:
+        return None
+
+
+def vertex_point(vertex) -> np.ndarray:
+    return _np(BRep_Tool.Pnt_s(vertex))
+
+
+def edge_sample(edge, n) -> np.ndarray:
+    """n points along an edge, evenly spaced in its parameter, from one end to the other."""
+    ad = BRepAdaptor_Curve(edge)
+    t0, t1 = ad.FirstParameter(), ad.LastParameter()
+    return np.asarray([_np(ad.Value(t0 + (t1 - t0) * k / (n - 1))) for k in range(n)], float)
+
+
+def area_centroid(shape):
+    """(area, centroid) of a face or a shape's faces."""
+    g = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(shape, g)
+    return g.Mass(), _np(g.CentreOfMass())
+
+
+def point_in_face(face, p, tol=1e-6) -> bool:
+    """Is point p (on the face's surface) inside the face's boundary? False if the classifier fails."""
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.TopAbs import TopAbs_IN
+    try:
+        return BRepClass_FaceClassifier(face, _pnt(p), tol).State() == TopAbs_IN
+    except Exception:
+        return False
+
+
+def point_distance(p, shape) -> float:
+    """Distance from point p to the nearest point of a shape (1e9 if it can't be worked out)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    ext = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(_pnt(p)).Vertex(), shape)
+    return ext.Value() if ext.IsDone() else 1e9
+
+
+_dist_point_shape = point_distance
+
+
+def min_distance(a, b):
+    """(distance, point on a, point on b) between the nearest points of two shapes, or None."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    d = BRepExtrema_DistShapeShape(a, b)
+    d.Perform()
+    if not d.IsDone() or d.NbSolution() == 0:
+        return None
+    return d.Value(), _np(d.PointOnShape1(1)), _np(d.PointOnShape2(1))
+
+
+def face_geometry(face) -> dict:
+    """{"type": "plane", "p", "n"}, {"type": "cylinder", "p", "d", "r"} or {"type": "other"}."""
+    ad = BRepAdaptor_Surface(face)
+    t = ad.GetType()
+    if t == GeomAbs_Plane:
+        pl = planar_face_plane(face)
+        return {"type": "plane", "p": pl.origin, "n": pl.normal}
+    if t == GeomAbs_Cylinder:
+        cy = ad.Cylinder()
+        return {"type": "cylinder", "p": _np(cy.Axis().Location()), "d": _np(cy.Axis().Direction()),
+                "r": cy.Radius()}
+    return {"type": "other"}
+
+
+def edge_geometry(edge) -> dict:
+    """{"type": "line", "p", "d"}, {"type": "circle", "p", "d", "r"} or {"type": "other"}."""
+    ad = BRepAdaptor_Curve(edge)
+    t = ad.GetType()
+    if t == GeomAbs_Line:
+        ln = ad.Line()
+        return {"type": "line", "p": _np(ln.Location()), "d": _np(ln.Direction())}
+    if t == GeomAbs_Circle:
+        ci = ad.Circle()
+        return {"type": "circle", "p": _np(ci.Location()), "d": _np(ci.Axis().Direction()), "r": ci.Radius()}
+    return {"type": "other"}
 
 
 # --------------------------------------------------------------------------- measurements / signatures
@@ -1893,13 +2020,6 @@ def _chamfer_by_cut(shape, edge_list, dist, mode="equal", dist2=None, angle=None
     if gone < 0.5 * removed:                       # it must at least bevel the edges themselves
         return None
     return res
-
-
-def _dist_point_shape(pt, shp):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    ext = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(_pnt(pt)).Vertex(), shp)
-    return ext.Value() if ext.IsDone() else 1e9
 
 
 class _EdgeFaces:
