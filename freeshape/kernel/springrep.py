@@ -241,13 +241,135 @@ def _sketch_curves(curves):
     return circles, segs
 
 
+def _arc_param(data, p):
+    """Where point p (on the arc's circle) is along the arc (c, r, a0, sweep), 0 at its start, 1 at its end."""
+    c, r, a0, sw = data
+    ang = math.atan2(p[1] - c[1], p[0] - c[0])
+    d = (ang - a0) % math.tau if sw > 0 else (a0 - ang) % math.tau
+    if d > abs(sw) and (math.tau - d) * r < 1e-9 * max(1.0, r):
+        d = 0.0                                             # just before the start: at it
+    return d / abs(sw)
+
+
+def _meetings(a: _Seg, b: _Seg, tol):
+    """[(t on a, t on b)] where segments a and b meet (crossing or touching), params in [0, 1]."""
+    out = []
+    if a.kind == "line" and b.kind == "line":
+        (p, q), (r, s) = a.data, b.data
+        d1, d2 = np.subtract(q, p), np.subtract(s, r)
+        den = d1[0] * d2[1] - d1[1] * d2[0]
+        if abs(den) < 1e-14 * max(1.0, float(d1 @ d1 + d2 @ d2)):
+            return out                                      # parallel (overlaps aren't split)
+        w = np.subtract(r, p)
+        t, u = (w[0] * d2[1] - w[1] * d2[0]) / den, (w[0] * d1[1] - w[1] * d1[0]) / den
+        out.append((t, u))
+    elif a.kind == "line" or b.kind == "line":
+        flip = a.kind != "line"
+        ln, arc = (b, a) if flip else (a, b)
+        (p, q), (c, r, _a0, _sw) = ln.data, arc.data
+        d = np.subtract(q, p)
+        f = np.subtract(p, c)
+        A, B, C = float(d @ d), 2 * float(f @ d), float(f @ f) - r * r
+        disc = B * B - 4 * A * C
+        if disc < -tol * tol * A:
+            return out
+        root = math.sqrt(max(disc, 0.0))
+        for t in {(-B - root) / (2 * A), (-B + root) / (2 * A)}:
+            pt = np.add(p, t * d)
+            u = _arc_param(arc.data, pt)
+            out.append((u, t) if flip else (t, u))
+    else:
+        (c1, r1, _, _), (c2, r2, _, _) = a.data, b.data
+        dv = np.subtract(c2, c1)
+        dist = float(np.linalg.norm(dv))
+        if dist < tol or dist > r1 + r2 + tol or dist < abs(r1 - r2) - tol:
+            return out
+        x = (dist * dist + r1 * r1 - r2 * r2) / (2 * dist)
+        h = math.sqrt(max(r1 * r1 - x * x, 0.0))
+        m = np.add(c1, dv * (x / dist))
+        perp = np.array([-dv[1], dv[0]]) / dist
+        for pt in {tuple(m + h * perp), tuple(m - h * perp)}:
+            out.append((_arc_param(a.data, pt), _arc_param(b.data, pt)))
+    return out
+
+
+def _seg_at(s: _Seg, t):
+    if s.kind == "line":
+        (p, q) = s.data
+        return tuple(np.add(p, t * np.subtract(q, p)))
+    c, r, a0, sw = s.data
+    return (c[0] + r * math.cos(a0 + sw * t), c[1] + r * math.sin(a0 + sw * t))
+
+
+def _split_at_meetings(circles, segs, tol):
+    """The sketch's curves split wherever one meets another away from its ends (crossings, and curves ending on
+    another's middle), as OpenCascade's sketch faces are. A circle met by nothing stays a loop on its own."""
+    whole = [_Seg("arc", (c[1], c[2], 0.0, math.tau), None, None, c[3]) for (c,) in circles]
+    for w in whole:
+        w.start = w.end = _seg_at(w, 0.0)
+    allsegs = segs + whole
+    cuts = [[] for _ in allsegs]
+    lens = [_seg_len(x) for x in allsegs]
+
+    def on(k, v):
+        closed = allsegs[k].start is allsegs[k].end
+        return closed or -tol <= v * lens[k] <= lens[k] + tol
+
+    def inner(k, v):
+        closed = allsegs[k].start is allsegs[k].end
+        return closed or tol < v * lens[k] < lens[k] - tol
+    for i in range(len(allsegs)):
+        for j in range(i + 1, len(allsegs)):
+            for t, u in _meetings(allsegs[i], allsegs[j], tol):
+                if on(i, t) and on(j, u):
+                    for k, v in ((i, t), (j, u)):
+                        if inner(k, v):
+                            cuts[k].append(min(max(v, 0.0), 1.0))
+    new_circles, out = [], []
+    for k, sg in enumerate(allsegs):
+        closed = sg.start is sg.end
+        ts = sorted(set(round(t, 12) for t in cuts[k]))
+        if not ts:
+            if closed:
+                new_circles.append([("circle", sg.data[0], sg.data[1], sg.name)])
+            else:
+                out.append(sg)
+            continue
+        if closed:
+            c, r, _a0, _sw = sg.data
+            a0 = sg.data[2] + math.tau * ts[0]
+            sg = _Seg("arc", (c, r, a0, math.tau), None, None, sg.name)
+            ts = [t - ts[0] for t in ts[1:]]
+        bounds = [0.0] + [t for t in ts if 1e-12 < t < 1 - 1e-12] + [1.0]
+        for t0, t1 in zip(bounds, bounds[1:]):
+            if sg.kind == "line":
+                a, b = _seg_at(sg, t0), _seg_at(sg, t1)
+                piece = _Seg("line", (a, b), a, b, sg.name)
+            else:
+                c, r, a0, sw = sg.data
+                d = (c, r, a0 + sw * t0, sw * (t1 - t0))
+                piece = _Seg("arc", d, None, None, sg.name)
+                piece.start, piece.end = _seg_at(piece, 0.0), _seg_at(piece, 1.0)
+            if _seg_len(piece) > tol:
+                out.append(piece)
+    return new_circles, out
+
+
+def _seg_len(s: _Seg) -> float:
+    if s.kind == "line":
+        return math.dist(*s.data)
+    return s.data[1] * abs(s.data[3])
+
+
 def _sketch_loops(curves):
     """The loops bounding the faces the sketch's curves enclose, each a list of region segment tuples running
     counter-clockwise: the bounded faces of the planar graph whose nodes are the curves' ends. (Curves that cross
     inside themselves aren't split here: the region booleans in sketch_regions sort out loops that overlap.)"""
     circles, segs = _sketch_curves(curves)
-    scale = max([abs(x) for s in segs for x in (*s.start, *s.end)] + [1.0])
+    scale = max([abs(x) for s in segs for x in (*s.start, *s.end)]
+                + [abs(c[1][k]) + c[2] for (c,) in circles for k in (0, 1)] + [1.0])
     tol = 1e-6 * scale
+    circles, segs = _split_at_meetings(circles, segs, tol)
     nodes: list = []
 
     def node(p):
@@ -405,19 +527,59 @@ def revolve(profile_faces, axis_p, axis_d, angle_deg, symmetric=False, back=0.0)
 
 
 # ---------------------------------------------------------------------------------------------------- booleans
+def _flat(shape):
+    """A flat region (a sketch's, or a flat face of a solid) as a SketchFace; None for anything else."""
+    if isinstance(shape, SketchFace):
+        return shape
+    if isinstance(shape, Sub) and shape.kind == "face" and planar_face_plane(shape) is not None:
+        return _face_as_region(shape)
+    return None
+
+
+def _region_op(a, b, op):
+    """A boolean of two flat regions on one plane, by springrep's region booleans: a region, or several side by
+    side; None if they aren't both flat and coplanar."""
+    fa, fb = _flat(a), _flat(b)
+    if fa is None or fb is None:
+        return None
+    pa, pb = fa.plane, fb.plane
+    if abs(abs(float(pa.normal @ pb.normal)) - 1) > 1e-9 or abs(float((pb.origin - pa.origin) @ pa.normal)) > 1e-7:
+        raise NotSupported("springrep backend: booleans of flat regions on different planes aren't supported yet")
+    rb = fb.region if pa is pb or (np.allclose(pa.origin, pb.origin) and np.allclose(pa.xdir, pb.xdir)
+                                   and np.allclose(pa.normal, pb.normal)) else _region_on(fb, pa)
+    r = fa.region.combine(rb, op)
+    pieces = [] if r.is_empty() else r.pieces()
+    out = [SketchFace(pa, x) for x in pieces]
+    return out[0] if len(out) == 1 else Group(out)
+
+
 @_k
 def fuse(a, b, check=False, single=False, volume_check=False):
+    flat = _region_op(a, b, "add")
+    if flat is not None:
+        return flat
     return Body(sr.union(_body(a).b, _body(b).b))
 
 
 @_k
 def cut(a, b, check=False, volume_check=False):
+    flat = _region_op(a, b, "cut")
+    if flat is not None:
+        return flat
     return Body(sr.difference(_body(a).b, _body(b).b))
 
 
 @_k
 def common(a, b, check=False, volume_check=False):
+    flat = _region_op(a, b, "intersect")
+    if flat is not None:
+        return flat
     return Body(sr.intersection(_body(a).b, _body(b).b))
+
+
+def clean(shape):
+    """springrep's booleans leave nothing to merge: the shape as it is."""
+    return shape
 
 
 @_k
@@ -1760,9 +1922,36 @@ def _sketch_nearest(shape, p):
         if shape.region.contains(uv):
             q = shape.plane.to_world(*uv)
             return float(np.linalg.norm(p - q)), q
-    pts = _samples(shape)
-    k = int(np.argmin(np.linalg.norm(pts - p, axis=1)))
-    return float(np.linalg.norm(pts[k] - p)), pts[k]
+    if isinstance(shape, Point):
+        return float(np.linalg.norm(shape.p - p)), shape.p
+    best = None
+    for e in edges(shape):
+        q = _seg_nearest(e, p)
+        d = float(np.linalg.norm(q - p))
+        if best is None or d < best[0]:
+            best = (d, q)
+    return best
+
+
+def _seg_nearest(e: SketchEdge, p):
+    """The point of a sketch edge (a line or an arc) nearest p, exactly."""
+    pl = e.face.plane
+    u, v = pl.to_local(p)
+    sg = e.seg()
+    if sg[0] == "line":
+        a, b = np.asarray(sg[1], float), np.asarray(sg[2], float)
+        d = b - a
+        t = min(max(float((np.array([u, v]) - a) @ d) / max(float(d @ d), 1e-300), 0.0), 1.0)
+        return pl.to_world(*(a + t * d))
+    c, r, a0, sw = sg[1], sg[2], sg[3], sg[4]
+    ends = [pl.to_world(c[0] + r * math.cos(a0), c[1] + r * math.sin(a0)),
+            pl.to_world(c[0] + r * math.cos(a0 + sw), c[1] + r * math.sin(a0 + sw))]
+    if math.hypot(u - c[0], v - c[1]) > 1e-15:
+        t = _arc_param((c, r, a0, sw), (u, v))
+        if t <= 1.0:
+            ang = a0 + sw * t
+            ends.append(pl.to_world(c[0] + r * math.cos(ang), c[1] + r * math.sin(ang)))
+    return min(ends, key=lambda q: float(np.linalg.norm(q - p)))
 
 
 def _nearest(shape, p):
