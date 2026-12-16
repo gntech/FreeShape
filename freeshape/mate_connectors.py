@@ -98,7 +98,7 @@ def candidates(state, item):
                 info = K.edge_info(e)
                 if "p0" in info and "p1" in info and "center" not in info:
                     add(filled(N_("Middle of edge {n}"), n=k + 1), (np.asarray(info["p0"]) + np.asarray(info["p1"])) / 2)
-            for k, v in enumerate(K._vertices_np(sub)):
+            for k, v in enumerate(K.vertex_points(sub)):
                 add(filled(N_("Corner {n}"), n=k + 1), v)
         return out
     # an edge

@@ -241,7 +241,7 @@ def taper(body, profile_plane_origin, profile_normal_, direction, angle_deg):
         sides.append(f)
     if not sides:
         return body
-    neutral = K.Plane(np.asarray(profile_plane_origin, float), K._any_perp(pn), pn)
+    neutral = K.Plane(np.asarray(profile_plane_origin, float), K.any_perpendicular(pn), pn)
     return K.draft(body, sides, d, ang, neutral)
 
 

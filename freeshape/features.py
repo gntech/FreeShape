@@ -1524,7 +1524,7 @@ def up_to_side(state, ftype, p, which=1) -> int:
                 sweep = K.extrude(solid_profs, direction, size)
                 for pt in parts:
                     # building onto a part from its own face: that part isn't "the next one" that way
-                    if not cutting and K._point_in(pt.shape, start + direction * eps):
+                    if not cutting and K.point_in_solid(pt.shape, start + direction * eps):
                         continue
                     if K.intersects(pt.shape, sweep):
                         return True

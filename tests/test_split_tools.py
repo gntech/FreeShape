@@ -20,7 +20,7 @@ RIGHT, FRONT = {"kind": "std", "name": "Right"}, {"kind": "std", "name": "Front"
 
 def _cube():
     st = ModelState()
-    pid = st.new_part(BRepPrimAPI_MakeBox(K._pnt((-10, -10, -10)), 20, 20, 20).Shape(), "F0").id
+    pid = st.new_part(BRepPrimAPI_MakeBox(K.occ._pnt((-10, -10, -10)), 20, 20, 20).Shape(), "F0").id
     return st, pid
 
 
@@ -67,7 +67,7 @@ def test_old_single_plane_splits_still_work():
 def _doc_with_cube(tmp):
     doc = Document()
     path = os.path.join(tmp, "c.brep")
-    K.export_brep([BRepPrimAPI_MakeBox(K._pnt((-10, -10, -10)), 20, 20, 20).Shape()], path)
+    K.export_brep([BRepPrimAPI_MakeBox(K.occ._pnt((-10, -10, -10)), 20, 20, 20).Shape()], path)
     im = doc.make_feature("import")
     with open(path, "rb") as fh:
         im["params"].update(data=base64.b64encode(fh.read()).decode(), filename="c.brep")

@@ -684,7 +684,7 @@ def _edge_face_map(shape):
     return emap
 
 
-def _faces_at_edge(shape, edge):
+def faces_at_edge(shape, edge):
     emap = _edge_face_map(shape)
     j = emap.FindIndex(edge)
     if j <= 0:
@@ -735,7 +735,7 @@ def _into_face(face, p, n, t, step):
 def edge_context(shape, edge) -> dict:
     """{"convex": True (outside corner) | False (inside corner) | None (smooth, open or unknown),
         "adj": [outward normal of each face meeting at the edge, at its middle]}."""
-    fs = _faces_at_edge(shape, edge)
+    fs = faces_at_edge(shape, edge)
     ad = BRepAdaptor_Curve(edge)
     t0, t1 = ad.FirstParameter(), ad.LastParameter()
     p, v = gp_Pnt(), gp_Vec()
@@ -1715,7 +1715,7 @@ _STUCK_MAX = 8
 _BLEND_MAKERS = {"fillet": BRepFilletAPI_MakeFillet, "chamfer": BRepFilletAPI_MakeChamfer}
 
 
-def _blend_pack(shape) -> bytes:
+def blend_pack(shape) -> bytes:
     import io
     from OCP.BinTools import BinTools
     b = io.BytesIO()
@@ -1723,7 +1723,7 @@ def _blend_pack(shape) -> bytes:
     return b.getvalue()
 
 
-def _blend_unpack(data: bytes):
+def blend_unpack(data: bytes):
     import io
     from OCP.BinTools import BinTools
     from OCP.TopoDS import TopoDS_Shape
@@ -1750,7 +1750,7 @@ def _blend_build(mk, shape):
     return out if _blend_ok(shape, out) else None
 
 
-def _blend_calls(kind, shape, calls):
+def blend_calls(kind, shape, calls):
     """(In the helper process) the calls, with edges and faces given by number, done on the shape."""
     pools = {"e": edges(shape), "f": faces(shape)}
     calls = [(n, [pools[a[0]][a[1]] if isinstance(a, tuple) else a for a in args]) for n, args in calls]
@@ -1805,7 +1805,7 @@ def _run_blend(kind, shape, calls, limit=None):
     if any(k == kind and s.IsSame(shape) and n == num for k, s, n in _stuck):
         raise BlendStuck()
     try:
-        got = W.ask(kind, _blend_pack(shape), num, limit)
+        got = W.ask(kind, blend_pack(shape), num, limit)
     except W.Stuck:
         if limit is None:                                # (not if it was only given part of the time)
             _stuck.append((kind, shape, num))
@@ -1815,7 +1815,7 @@ def _run_blend(kind, shape, calls, limit=None):
         return None
     except OSError:
         return _blend_build(mk, shape)
-    return None if got is None else _blend_unpack(got)
+    return None if got is None else blend_unpack(got)
 
 
 def _try_blend(make, shape, edge_list, size, add=None, limit=None):
@@ -1925,7 +1925,7 @@ def fillet_specs(shape, specs):
 def fillet_frame(shape, edge, t_frac=0.5):
     """At a point along an edge (t_frac of the way): (point, unit tangent, outward normals n1, n2 of its two faces,
     convex?) — or None for an edge without two faces (or where the faces' normals can't be found)."""
-    fs = _faces_at_edge(shape, edge)
+    fs = faces_at_edge(shape, edge)
     if len(fs) != 2:
         return None
     ad = BRepAdaptor_Curve(edge)
@@ -2120,7 +2120,7 @@ def _same_edges(shape, edge_list):
     return out
 
 
-def _point_in(shape, pt):
+def point_in_solid(shape, pt):
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.TopAbs import TopAbs_IN
     return BRepClass3d_SolidClassifier(shape, _pnt(pt), 1e-7).State() == TopAbs_IN
@@ -2217,7 +2217,7 @@ def _chamfer_by_cut(shape, edge_list, dist, mode="equal", dist2=None, angle=None
         A, B = mid + u1 * d1, mid + u2 * d2
         if _dist_point_shape(A, fs[0]) > 1e-6 * big or _dist_point_shape(B, fs[1]) > 1e-6 * big:
             return None                              # wider than the faces it cuts into
-        if not _point_in(shape, (mid + A + B) / 3):  # a concave edge: a chamfer there adds material
+        if not point_in_solid(shape, (mid + A + B) / 3):  # a concave edge: a chamfer there adds material
             return None
         out = -(u1 + u2)
         out /= np.linalg.norm(out)
@@ -2262,7 +2262,7 @@ def _chamfer_by_cut(shape, edge_list, dist, mode="equal", dist2=None, angle=None
                     if min(ds) < 1e-4 * big:
                         ext = max(ext, max(ds) + step)
             else:
-                ext = step if not _point_in(shape, end + t * sgn * step) else 0.0
+                ext = step if not point_in_solid(shape, end + t * sgn * step) else 0.0
             ends.append(end + t * sgn * ext)
         tool = prism(ends[0], ends[1])
         if mode == "round":
@@ -2386,7 +2386,7 @@ def _shell_at_fillet(shape, opening, t):
     n, c = np.array(info["n"]), np.array(info["c"])
     rounds = []
     for edge in edges(opening):
-        neighbours = [f for f in _faces_at_edge(shape, edge) if not f.IsSame(opening)]
+        neighbours = [f for f in faces_at_edge(shape, edge) if not f.IsSame(opening)]
         if len(neighbours) != 1:
             return None
         face = neighbours[0]
@@ -3014,6 +3014,21 @@ def step_cache_key(data: bytes) -> str:
 _STEP_MESHES: dict = {}     # same key -> {hash(solid): (solid, Mesh)}: display meshes made by the background reader
 
 
+def step_cached(key) -> bool:
+    """Has the STEP file with this step_cache_key been read in this session (here or by the background reader)?"""
+    return key in _STEP_CACHE
+
+
+def step_cache_get(key):
+    """The import result for the STEP file with this step_cache_key, if it has been read; else None."""
+    return _STEP_CACHE.get(key)
+
+
+def step_meshes_cached(key) -> bool:
+    """Has the background reader made display meshes for the STEP file with this step_cache_key?"""
+    return key in _STEP_MESHES
+
+
 def remember_step(key, result, meshes=None):
     if len(_STEP_CACHE) > 6:
         old = next(iter(_STEP_CACHE))
@@ -3132,7 +3147,7 @@ def import_step_with_colors(path, progress=None):
     if disk is not None:
         remember_step(key, disk[0], disk[1])
         return list(disk[0])
-    out = _import_step_with_colors(path, progress)
+    out = read_step_with_colors(path, progress)
     remember_step(key, out)
     store_step_disk_cache(key, result=out)
     return list(out)
@@ -3212,7 +3227,7 @@ def adopt_import(step_key, brep_b64):
     return key
 
 
-def _import_step_with_colors(path, progress=None):
+def read_step_with_colors(path, progress=None):
     progress = progress or (lambda _t: None)
     from OCP.STEPCAFControl import STEPCAFControl_Reader
     from OCP.TDocStd import TDocStd_Document
@@ -3712,7 +3727,7 @@ def section_cut(shape, p0, n):
     p0, n = np.asarray(p0, float), _unit_np(n)
     lo, hi = bbox(shape)
     size = float(np.linalg.norm(hi - lo)) * 2 + 10
-    pl = Plane(p0, _any_perp(n), n)
+    pl = Plane(p0, any_perpendicular(n), n)
     tool = BRepBuilderAPI_MakeFace(gp_Pln(_ax3(pl)), -size, size, -size, size).Face()
     keep = []
     for sol in solids(shape) or [shape]:
@@ -3758,7 +3773,7 @@ def _unit_np(v):
     return v / (np.linalg.norm(v) + 1e-300)
 
 
-def _any_perp(n):
+def any_perpendicular(n):
     a = np.array([1.0, 0, 0]) if abs(n[0]) < 0.9 else np.array([0, 1.0, 0])
     x = np.cross(n, a)
     return x / np.linalg.norm(x)
@@ -3882,7 +3897,7 @@ def extended_face(face, size):
     return out
 
 
-def _tool_normal_at(point, tool):
+def tool_normal_at(point, tool):
     """(distance, nearest point, unit normal there) from a point to a cutting surface, or None."""
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
@@ -3909,7 +3924,7 @@ def _tool_normal_at(point, tool):
 def side_of(point, tool) -> float:
     """Which side of a cutting surface (a face or a shell) a point is on: + on the side its normal points to."""
     p = np.asarray(point, float)
-    got = _tool_normal_at(p, tool)
+    got = tool_normal_at(p, tool)
     if got is not None:
         return float((p - got[1]) @ got[2])
     best, dmin = 0.0, None
@@ -3935,7 +3950,7 @@ def piece_side(piece, tool) -> float:
             q, n = surface_point_normal(f)
         except KernelError:
             continue
-        got = _tool_normal_at(q, tool)
+        got = tool_normal_at(q, tool)
         if got is None or got[0] > tol:
             continue
         dot = float(n @ got[2])
@@ -5736,21 +5751,21 @@ def view_axes(d, up):
     return right, up, d
 
 
-def _hlr_key(shape, d, up, fast=False):
+def hlr_key(shape, d, up, fast=False):
     _r, upv, dv = view_axes(d, up)
     return (id(shape), tuple(np.round(dv, 9)), tuple(np.round(upv, 9)), bool(fast))
 
 
 def hlr_cached(shape, d, up):
     """The exact view if it has been worked out already, else None."""
-    hit = _HLR_CACHE.get(_hlr_key(shape, d, up))
+    hit = _HLR_CACHE.get(hlr_key(shape, d, up))
     return hit[1] if hit is not None and hit[0] is shape else None
 
 
 def hlr_store(shape, d, up, res, fast=False):
     if len(_HLR_CACHE) > 96:
         _HLR_CACHE.clear()
-    _HLR_CACHE[_hlr_key(shape, d, up, fast)] = (shape, res)
+    _HLR_CACHE[hlr_key(shape, d, up, fast)] = (shape, res)
 
 
 def hlr_project(shape, d, up, defl=None, fast=False):
@@ -5761,7 +5776,7 @@ def hlr_project(shape, d, up, defl=None, fast=False):
     (used for a first look while the exact view is worked out)."""
     from OCP.HLRAlgo import HLRAlgo_Projector
     right, upv, dv = view_axes(d, up)
-    key = _hlr_key(shape, d, up, fast)
+    key = hlr_key(shape, d, up, fast)
     hit = _HLR_CACHE.get(key)
     if hit is not None and hit[0] is shape:
         return hit[1]

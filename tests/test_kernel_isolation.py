@@ -1,7 +1,7 @@
 """OpenCascade stays inside the kernel.
 
 Only the freeshape/kernel/ package may use OCP directly; everything else goes through
-named kernel functions, so another geometry kernel can one day stand in for OpenCascade. Two checks, both ratchets:
+named kernel functions, so another geometry kernel can stand in for OpenCascade. Four checks, all ratchets:
 
 * OCP imports: a file not on OCP_IMPORTS may not import OCP.
 * Shape methods: calling TopoDS_Shape's own methods (s.IsSame(t), s.ShapeType(), ...) ties code to OCP's shape type
@@ -9,6 +9,8 @@ named kernel functions, so another geometry kernel can one day stand in for Open
 * OCP through the kernel: the kernel imports OCP names, so K.GeomAbs_Line or K.TopTools_ListOfShape hands OCP out
   without an import, and K._pnt / K._np / K._caster convert to and from OCP types. Each file may use at most
   KERNEL_OCP_NAMES[file] of them.
+* Private kernel names: K._name is one backend's own helper, which another backend need not have, so each file
+  may use at most PRIVATE_KERNEL_NAMES[file] of them. (Tests that test OpenCascade's helpers use K.occ._name.)
 
 When you take OCP out of a file, lower or delete its entry here. The tests fail on stale entries too, so the
 lists can only shrink.
@@ -43,6 +45,9 @@ KERNEL_OCP_NAME = re.compile(r"^(gp_|Geom|TopAbs|TopTools|TopoDS|TopExp|TopLoc|B
 
 # How many such uses each file may still make
 KERNEL_OCP_NAMES: dict[str, int] = {}
+
+# How many K._name uses (not dunders such as K.__file__) each file may still make
+PRIVATE_KERNEL_NAMES: dict[str, int] = {}
 
 
 def _sources():
@@ -108,6 +113,21 @@ def test_ocp_not_reached_through_the_kernel():
                       f"kernel function that takes or returns plain values instead: {over}")
     under = {f: (counts.get(f, 0), n) for f, n in KERNEL_OCP_NAMES.items() if counts.get(f, 0) < n}
     assert not under, f"Fewer OCP names reached through the kernel than allowed (found, allowed); lower KERNEL_OCP_NAMES: {under}"
+
+
+def _private_kernel_names(tree):
+    return sum(1 for node in ast.walk(tree)
+               if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "K"
+               and node.attr.startswith("_") and not node.attr.startswith("__"))
+
+
+def test_private_kernel_names_not_used():
+    counts = {rel: n for rel, tree in _sources() if (n := _private_kernel_names(tree))}
+    over = {f: (n, PRIVATE_KERNEL_NAMES.get(f, 0)) for f, n in counts.items() if n > PRIVATE_KERNEL_NAMES.get(f, 0)}
+    assert not over, ("More private kernel names (K._name) than allowed (found, allowed); make what you need a "
+                      f"public kernel function: {over}")
+    under = {f: (counts.get(f, 0), n) for f, n in PRIVATE_KERNEL_NAMES.items() if counts.get(f, 0) < n}
+    assert not under, f"Fewer private kernel names than allowed (found, allowed); lower PRIVATE_KERNEL_NAMES: {under}"
 
 
 def test_guard_finds_app_files():

@@ -28,7 +28,7 @@ def _rect_extrude(doc, x0, y0, w, h, depth, plane=None):
 
 
 def _face_at(shape, pt):
-    return min(K.faces(shape), key=lambda f: K._dist_point_shape(pt, f))
+    return min(K.faces(shape), key=lambda f: K.occ._dist_point_shape(pt, f))
 
 
 def test_face_split_keeps_one_part_with_more_faces():

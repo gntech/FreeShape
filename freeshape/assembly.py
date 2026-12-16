@@ -161,7 +161,7 @@ def connector_frame(shape, kind, index, click=None):
             else:
                 p0, d = K.face_axis(f)
                 d = unit(d)
-                zs = [float((v - p0) @ d) for v in K._vertices_np(f)] or [0.0]
+                zs = [float((v - p0) @ d) for v in K.vertex_points(f)] or [0.0]
                 poly = [np.asarray(q, float) for e in K.edges(f) for q in K.discretize_edge(e, 0.05)]
                 zs += [float((q - p0) @ d) for q in poly]
                 zmin, zmax = min(zs), max(zs)

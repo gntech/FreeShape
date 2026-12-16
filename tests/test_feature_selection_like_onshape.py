@@ -69,7 +69,7 @@ def test_picking_a_fillets_edge_marks_the_fillet():
     part = next(iter(w.doc.state.parts.values()))
     ei = next(i for i, e in enumerate(K.edges(part.shape))
               if any("r" in K.face_info(f) and abs(K.face_info(f)["r"] - 3) < 1e-6
-                     for f in K._faces_at_edge(part.shape, e)))
+                     for f in K.faces_at_edge(part.shape, e)))
     vp.set_selection([Pick("edge", (part.id, ei))])
     app.processEvents()
     assert _marked(w) == {fillet}

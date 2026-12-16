@@ -43,7 +43,7 @@ def test_tapped_through_and_blind():
 def test_bolt():
     D, P, Lt = 6.0, 1.0, 12.0
     rmaj = D / 2; rmin = rmaj - K.THREAD_H * P
-    bolt = K.fuse(K._local_cylinder(rmaj, 0, Lt + 2), K._local_cylinder(5.0, Lt + 2, Lt + 6))
+    bolt = K.fuse(K.occ._local_cylinder(rmaj, 0, Lt + 2), K.occ._local_cylinder(5.0, Lt + 2, Lt + 6))
     out = K.external_thread(bolt, (0, 0, 0), (0, 0, 1), rmaj, P, 0, Lt)
     assert K.is_valid(out) and len(K.solids(out)) == 1
     _close(K.volume(out), K.volume(bolt) - math.pi * rmaj ** 2 * Lt + rod_volume(rmin, rmaj, P, Lt))

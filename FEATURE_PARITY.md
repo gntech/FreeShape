@@ -550,7 +550,7 @@ Each is built once and used by every feature listed under it. A tool marked *to 
 - **Two directions** — A second direction (patterns) or second angle (revolve). `freeshape.features:run_linear_pattern`
   - ✅ Revolve: Two directions (second angle)
   - ✅ Linear pattern: Second direction
-- **Guide curves** — Extra curves a loft or sweep must follow. `freeshape.kernel:_pipe_shell`
+- **Guide curves** — Extra curves a loft or sweep must follow. `freeshape.kernel.occ:_pipe_shell`
   - 🟡 Sweep: Guide curves
   - ⬜ Loft: Guide curves
 - **Start / end tangency** — Make a loft or sweep start/end normal or tangent to a face. *to build*
@@ -583,5 +583,5 @@ Each is built once and used by every feature listed under it. A tool marked *to 
   - ✅ Thicken: One side / other side / symmetric
   - ✅ Thicken: Two thicknesses
   - 🟡 Thicken: Neighbouring faces joined, outside corners filled
-- **Profile control** — How a swept profile turns along the path (keep orientation, lock to a direction or faces, follow a guide). `freeshape.kernel:_pipe_shell`
+- **Profile control** — How a swept profile turns along the path (keep orientation, lock to a direction or faces, follow a guide). `freeshape.kernel.occ:_pipe_shell`
   - ✅ Sweep: Profile control

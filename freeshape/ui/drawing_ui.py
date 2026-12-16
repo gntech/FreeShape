@@ -785,7 +785,7 @@ class DrawingController:
         shape = doc.view_shape(v) if hasattr(doc, "view_shape") else doc.shape
         if shape is None:
             return
-        key = K._hlr_key(shape, v["d"], v["up"])
+        key = K.hlr_key(shape, v["d"], v["up"])
         if key in self._jobs or any(q[0] == key for q in self._queue):
             return
         self._queue.append((key, shape, [float(x) for x in v["d"]], [float(x) for x in v["up"]]))

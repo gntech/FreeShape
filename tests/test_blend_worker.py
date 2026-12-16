@@ -12,9 +12,9 @@ from freeshape import api as fs, blend_worker as W, kernel as K  # noqa: E402
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(W, "_unavailable", False)
-    K._stuck.clear()
+    K.occ._stuck.clear()
     yield
-    K._stuck.clear()
+    K.occ._stuck.clear()
     W.stop()
 
 
@@ -99,7 +99,7 @@ def test_the_search_for_a_size_that_works_is_limited_too(monkeypatch):
     monkeypatch.setattr(W, "ask", ask)
     with pytest.raises(K.KernelError, match="took too long"):
         K.fillet(s, es, 500.0)
-    assert len(limits) == 2 and 0 < limits[1] <= W.LIMIT and not K._stuck
+    assert len(limits) == 2 and 0 < limits[1] <= W.LIMIT and not K.occ._stuck
 
 
 def test_a_crash_in_the_helper_is_just_a_fillet_that_failed():
@@ -107,8 +107,8 @@ def test_a_crash_in_the_helper_is_just_a_fillet_that_failed():
     K.fillet(s, es, 1.0)
     W._proc.kill()
     W._proc.wait(5)
-    assert K._try_blend(K.BRepFilletAPI_MakeFillet, s, es, 2.0) is None
-    assert K._try_blend(K.BRepFilletAPI_MakeFillet, s, es, 2.0) is not None            # started again
+    assert K.occ._try_blend(K.occ.BRepFilletAPI_MakeFillet, s, es, 2.0) is None
+    assert K.occ._try_blend(K.occ.BRepFilletAPI_MakeFillet, s, es, 2.0) is not None            # started again
 
 
 def test_without_a_helper_it_is_done_here(monkeypatch):

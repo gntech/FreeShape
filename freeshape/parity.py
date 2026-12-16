@@ -47,7 +47,7 @@ SHARED = {
                       "healing them away, as Delete face does)", "freeshape.features:face_feature_bodies"),
     "two_directions": ("Two directions", "A second direction (patterns) or second angle (revolve)",
                        "freeshape.features:run_linear_pattern"),
-    "guides": ("Guide curves", "Extra curves a loft or sweep must follow", "freeshape.kernel:_pipe_shell"),
+    "guides": ("Guide curves", "Extra curves a loft or sweep must follow", "freeshape.kernel.occ:_pipe_shell"),
     "end_conditions_tangency": ("Start / end tangency", "Make a loft or sweep start/end normal or tangent to "
                                 "a face", None),
     "loft_path": ("Loft along a path", "Sections placed along a path curve", "freeshape.kernel:loft_wires"),
@@ -64,7 +64,7 @@ SHARED = {
     "thicken": ("Thicken", "A solid from a face or surface: one side, the other, centred or two thicknesses",
                 "freeshape.more_features:thicken_shape"),
     "profile_control": ("Profile control", "How a swept profile turns along the path (keep orientation, lock "
-                        "to a direction or faces, follow a guide)", "freeshape.kernel:_pipe_shell"),
+                        "to a direction or faces, follow a guide)", "freeshape.kernel.occ:_pipe_shell"),
 }
 
 # ----------------------------------------------------------------------------- features, option by option

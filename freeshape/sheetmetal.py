@@ -347,7 +347,7 @@ def convert_plate(shape, face, radius, k, relief="rect", relief_scale=1.5):
     lo, hi = K.bbox(shape)
     c = K.mass_props(shape)["centroid"]
     into = n if float((c - pl.origin) @ n) > 0 else -n            # from the picked face into the material
-    pts = np.array(K._vertices_np(shape))
+    pts = np.array(K.vertex_points(shape))
     t = float(np.max((pts - pl.origin) @ into))
     area = K.face_info(face)["area"]
     if t <= 1e-6 or abs(K.volume(shape) - area * t) > 1e-3 * K.volume(shape) + 1e-6:

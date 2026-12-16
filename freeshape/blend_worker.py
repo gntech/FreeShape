@@ -120,8 +120,8 @@ def serve(address):
             # should FreeShape itself be ended meanwhile, don't stay behind stuck (works even with Python's lock held)
             faulthandler.dump_traceback_later(LIMIT + 10, exit=True, file=quiet)
             try:
-                out = K._blend_calls(kind, K._blend_unpack(brep), calls)
-                reply = None if out is None else K._blend_pack(out)
+                out = K.blend_calls(kind, K.blend_unpack(brep), calls)
+                reply = None if out is None else K.blend_pack(out)
             except Exception:
                 reply = None
             faulthandler.cancel_dump_traceback_later()

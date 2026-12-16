@@ -41,7 +41,7 @@ def test_angle_and_starts_give_the_exact_volume():
     for angle, starts in ((90, 1), (55, 1), (60, 2)):
         rmaj = 3.0
         rmin = rmaj - K.thread_depth(1.0, angle)
-        rod = K._build_threaded_rod(rmin, rmaj, 1.0, 0.0, 6.0, False, angle, starts)
+        rod = K.occ._build_threaded_rod(rmin, rmaj, 1.0, 0.0, 6.0, False, angle, starts)
         assert K.is_valid(rod) and len(K.solids(rod)) == 1
         _close(K.volume(rod), rod_volume(rmin, rmaj, 1.0, 6.0))
 
@@ -50,7 +50,7 @@ def test_two_starts_repeat_every_half_turn():
     """A two-start thread looks the same turned 180° about its axis; a single-start one doesn't."""
     rmin = 3.0 - K.THREAD_H
     for starts, same in ((2, True), (1, False)):
-        rod = K._build_threaded_rod(rmin, 3.0, 1.0, 0.0, 6.0, False, 60, starts)
+        rod = K.occ._build_threaded_rod(rmin, 3.0, 1.0, 0.0, 6.0, False, 60, starts)
         turned = K.rotate(rod, (0, 0, 0), (0, 0, 1), 180)
         overlap = K.volume(K.common(rod, turned)) / K.volume(rod)
         assert (overlap > 0.9999) == same, (starts, overlap)

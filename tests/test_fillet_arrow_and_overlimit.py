@@ -52,7 +52,7 @@ def test_the_arrow_sits_on_the_round_and_points_into_the_corner():
     assert inward[2] < -0.5                                         # a top edge: down into the part
     tip = mid + inward * arrow["value"]
     rounded = K.fillet(shape, [edge], r)
-    gap = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(K._pnt(tip)).Vertex(), rounded).Value()
+    gap = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(K.occ._pnt(tip)).Vertex(), rounded).Value()
     assert gap < 1e-3                                               # the tip is on the round
     k = arrow["value"] / r
     arrow["on_drag"](4.0 * k)                                       # dragged further in …

@@ -3299,7 +3299,7 @@ class MainWindow(QMainWindow):
             edge = K.edges(shape)[pk.key[1]]
             all_faces = K.faces(shape)
             wanted = {i for i, f in enumerate(all_faces)
-                      if any(K.same(f, g) for g in K._faces_at_edge(shape, edge))}
+                      if any(K.same(f, g) for g in K.faces_at_edge(shape, edge))}
         else:
             return None
         found = None
@@ -4937,7 +4937,7 @@ class MainWindow(QMainWindow):
                 if not F.is_brep_name(fname):
                     # keep the parts as exact geometry, so opening the file never translates the STEP again
                     try:
-                        items = K._STEP_CACHE.get(K.step_cache_key(raw))
+                        items = K.step_cache_get(K.step_cache_key(raw))
                         if items is None:
                             import tempfile
                             with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as tmp:

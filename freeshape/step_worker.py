@@ -37,7 +37,7 @@ def run(src, prefix):
         result = K.unpack_import(d["brep"], d["meta"])
     else:
         try:
-            result = K._import_step_with_colors(src, say)
+            result = K.read_step_with_colors(src, say)
         except Exception:
             say("Reading it as plain geometry")
             result = [(s, None, None, {}) for s in K.import_step(src)]

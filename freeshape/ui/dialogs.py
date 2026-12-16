@@ -3726,7 +3726,7 @@ class FeatureDialog(_ResizableFrame):
             if t.get("both", True):
                 continue
             try:
-                got = K._tool_normal_at(centre, F.split_tool_shape(st, t, centre, size))
+                got = K.tool_normal_at(centre, F.split_tool_shape(st, t, centre, size))
             except Exception:
                 got = None
             if got is None:

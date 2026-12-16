@@ -763,7 +763,7 @@ class Document:
             if h not in done:
                 try:
                     key = K.step_cache_key(base64.b64decode(d))
-                    items = K._STEP_CACHE.get(key)
+                    items = K.step_cache_get(key)
                     if items is None:
                         continue
                     b64, meta = K.pack_import(items)

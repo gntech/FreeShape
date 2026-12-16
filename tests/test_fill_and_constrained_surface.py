@@ -107,8 +107,8 @@ def test_tangent_fill_bulges_to_meet_a_curved_surface_smoothly():
     shell = K.cut(K.faces(BRepPrimAPI_MakeSphere(10).Shape())[0],
                   BRepPrimAPI_MakeBox(gp_Pnt(-20, -20, 7), 40, 40, 20).Shape())
     rim = [e for e in K.edges(shell) if abs(K.edge_info(e)["c"][2] - 7) < 1e-6]      # the cut's circle
-    flat = fill_face([(e, K._faces_at_edge(shell, e)[0]) for e in rim], "position")
-    smooth = fill_face([(e, K._faces_at_edge(shell, e)[0]) for e in rim], "tangent")
+    flat = fill_face([(e, K.faces_at_edge(shell, e)[0]) for e in rim], "position")
+    smooth = fill_face([(e, K.faces_at_edge(shell, e)[0]) for e in rim], "tangent")
     assert abs(K.bbox(flat)[1][2] - 7) < 1e-3 and K.bbox(smooth)[1][2] > 9.5
 
 

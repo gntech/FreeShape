@@ -95,7 +95,7 @@ def test_fillet_without_tangent_propagation():
     box = BRepPrimAPI_MakeBox(40, 30, 20).Shape()
 
     def edge_at(shape, pt):
-        return min(K.edges(shape), key=lambda e: K._dist_point_shape(pt, e))
+        return min(K.edges(shape), key=lambda e: K.occ._dist_point_shape(pt, e))
     b1 = K.fillet(box, [edge_at(box, (40, 30, 10))], 5)     # a round corner the top edge runs into
     top = edge_at(b1, (20, 30, 20))
     full = K.fillet(b1, [top], 2)

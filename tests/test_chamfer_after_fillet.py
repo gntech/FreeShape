@@ -51,7 +51,7 @@ def test_an_invalid_solid_is_repaired_before_rounding(monkeypatch):
     box = fs.box(40, 30, 20)
     edge = [e for e in K.edges(box) if np.allclose(K.bbox(e)[0][:2], [40, 0], atol=1e-6)
             and np.allclose(K.bbox(e)[1][:2], [40, 0], atol=1e-6)]
-    real_try, real_valid = K._try_blend, K.is_valid
+    real_try, real_valid = K.occ._try_blend, K.is_valid
     # (the kernel calls these itself, so they're replaced in its OpenCascade module)
     monkeypatch.setattr(K.occ, "is_valid", lambda s: False if s.IsSame(box) else real_valid(s))
     monkeypatch.setattr(K.occ, "_try_blend", lambda mk, s, es, size, add=None:

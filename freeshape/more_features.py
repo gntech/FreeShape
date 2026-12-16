@@ -202,7 +202,7 @@ def run_enclose(state, f):
     sols = enclose_solids([s for _k, _pid, s in picks])
     material = [s for k, _pid, s in picks if k == "part" and K.solids(s)]
     if material and p.get("voids", False):
-        sols = [s for s in sols if not any(K._point_in(m, K.interior_point_solid(s)) for m in material)]
+        sols = [s for s in sols if not any(K.point_in_solid(m, K.interior_point_solid(s)) for m in material)]
         if not sols:
             raise K.KernelError("No space is closed off: pick a hollow part, or parts and surfaces that meet all "
                                 "the way round a space")
@@ -460,7 +460,7 @@ def run_fill(state, f):
     for _kind, ref in _pairs(p, "edges"):
         if ref.get("kind") == "edge":
             pid, e = F.resolve(state, ref["edge"], "edge")
-            around = K._faces_at_edge(state.parts[pid].shape, e)
+            around = K.faces_at_edge(state.parts[pid].shape, e)
             bounds.append((e, around[0] if len(around) == 1 else None))
         else:
             bounds += [(e, None) for e in K.edges(F._path_wire(state, [ref]))]
