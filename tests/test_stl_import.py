@@ -77,7 +77,7 @@ def test_bad_files_are_explained(tmp_path, monkeypatch):
     junk.write_text("this is not a mesh")
     with pytest.raises(K.KernelError, match="STL"):
         K.import_stl(str(junk))
-    monkeypatch.setattr(K, "STL_MAX_TRIANGLES", 10)
+    monkeypatch.setattr(K.occ, "STL_MAX_TRIANGLES", 10)          # (read by the kernel's OpenCascade module)
     with pytest.raises(K.KernelError, match="Simplify it first"):
         K.import_stl(_write_ascii(tmp_path / "cube.stl", CUBE))
 

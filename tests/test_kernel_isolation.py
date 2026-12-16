@@ -1,12 +1,12 @@
 """OpenCascade stays inside the kernel.
 
-Only freeshape/kernel.py (later the freeshape/kernel/ package) may use OCP directly; everything else goes through
+Only the freeshape/kernel/ package may use OCP directly; everything else goes through
 named kernel functions, so another geometry kernel can one day stand in for OpenCascade. Two checks, both ratchets:
 
 * OCP imports: a file not on OCP_IMPORTS may not import OCP.
 * Shape methods: calling TopoDS_Shape's own methods (s.IsSame(t), s.ShapeType(), ...) ties code to OCP's shape type
   even with no import, so each file may make at most SHAPE_METHOD_CALLS[file] of them.
-* OCP through the kernel: kernel.py imports OCP names, so K.GeomAbs_Line or K.TopTools_ListOfShape hands OCP out
+* OCP through the kernel: the kernel imports OCP names, so K.GeomAbs_Line or K.TopTools_ListOfShape hands OCP out
   without an import, and K._pnt / K._np / K._caster convert to and from OCP types. Each file may use at most
   KERNEL_OCP_NAMES[file] of them.
 
@@ -20,7 +20,6 @@ import re
 PKG = pathlib.Path(__file__).resolve().parent.parent / "freeshape"
 
 # The kernel itself: all OpenCascade lives here
-KERNEL = {"kernel.py"}
 KERNEL_DIRS = {"kernel"}
 
 # Files that still import OCP: none now. (api.py promises plugin authors that shapes are OCP shapes, but makes
@@ -49,7 +48,7 @@ KERNEL_OCP_NAMES: dict[str, int] = {}
 def _sources():
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(PKG).as_posix()
-        if rel in KERNEL or rel.split("/")[0] in KERNEL_DIRS:
+        if rel.split("/")[0] in KERNEL_DIRS:
             continue
         yield rel, ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
@@ -82,7 +81,7 @@ def _shape_method_calls(tree):
 def test_ocp_imported_only_by_the_kernel():
     using = {rel for rel, tree in _sources() if _imports_ocp(tree)}
     new = sorted(using - OCP_IMPORTS)
-    assert not new, ("These files import OCP directly; call a kernel.py function instead: " + ", ".join(new))
+    assert not new, ("These files import OCP directly; call a kernel function instead: " + ", ".join(new))
     stale = sorted(OCP_IMPORTS - using)
     assert not stale, ("These files no longer import OCP; delete them from OCP_IMPORTS: " + ", ".join(stale))
 
@@ -90,7 +89,7 @@ def test_ocp_imported_only_by_the_kernel():
 def test_shape_methods_called_only_by_the_kernel():
     counts = {rel: n for rel, tree in _sources() if (n := _shape_method_calls(tree))}
     over = {f: (n, SHAPE_METHOD_CALLS.get(f, 0)) for f, n in counts.items() if n > SHAPE_METHOD_CALLS.get(f, 0)}
-    assert not over, ("More TopoDS_Shape method calls than allowed (found, allowed); use a kernel.py function "
+    assert not over, ("More TopoDS_Shape method calls than allowed (found, allowed); use a kernel function "
                       f"such as K.same(a, b) instead: {over}")
     under = {f: (counts.get(f, 0), n) for f, n in SHAPE_METHOD_CALLS.items() if counts.get(f, 0) < n}
     assert not under, f"Fewer TopoDS_Shape method calls than allowed (found, allowed); lower SHAPE_METHOD_CALLS: {under}"

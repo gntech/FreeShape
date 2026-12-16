@@ -86,7 +86,8 @@ It does not publish releases or replace interactive desktop/OpenGL testing.
 
 ```
 freeshape/
-  kernel.py      OpenCascade wrappers: extrude, revolve, booleans, fillet, shell, regions, tessellation, STEP/STL
+  kernel/        the geometry kernel; the only code that uses OpenCascade (OCP)
+    occ.py       OpenCascade wrappers: extrude, revolve, booleans, fillet, shell, regions, tessellation, STEP/STL
   sketch.py      sketch model + constraint solver
   sketch_ops.py  sketch fillet, offset, slot, mirror and patterns
   expr.py        numbers with units, expressions and #variables

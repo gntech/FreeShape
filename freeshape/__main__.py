@@ -20,7 +20,7 @@ def _self_test(out_path):
         from OpenGL import GL  # noqa: F401
         from freeshape.ui import mainwindow, splash, drawing_ui  # noqa: F401
         from freeshape import blend_worker, drawing, dxf, hlr_worker, sheetmetal  # noqa: F401
-        assets = os.path.join(os.path.dirname(os.path.abspath(K.__file__)), "assets", "freeshape.ico")
+        assets = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(K.__file__))), "assets", "freeshape.ico")
         ok = abs(K.volume(box) - 6000) < 1e-6 and len(m.tris) > 0 and os.path.exists(assets)
         msg = "OK" if ok else "FAILED: wrong result"
         if ok:

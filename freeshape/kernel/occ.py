@@ -1,7 +1,9 @@
-"""Geometry kernel: thin, robust wrappers around OpenCascade (OCP).
+"""The geometry kernel on OpenCascade (OCP): thin, robust wrappers.
 
 Everything that touches B-rep geometry lives here so the rest of the app
-works with plain Python/numpy data.
+works with plain Python/numpy data. Use it as freeshape.kernel (the package
+re-exports this module); tests that replace one of its functions for the
+others here to call patch this module itself.
 """
 from __future__ import annotations
 
@@ -1741,7 +1743,7 @@ class BlendStuck(KernelError):
     """OpenCascade didn't finish a fillet or chamfer in the time allowed."""
 
     def __init__(self):
-        from . import blend_worker
+        from .. import blend_worker
         super().__init__(f"Gave up after {blend_worker.LIMIT:g} seconds: the geometry engine got stuck on these edges. "
                          "Try a different size, or fewer edges at a time.")
 
@@ -1844,7 +1846,7 @@ def _numbered(shape, calls):
 def _run_blend(kind, shape, calls, limit=None):
     """Do a fillet / chamfer; None if it doesn't work. Raises BlendStuck if OpenCascade doesn't finish: anything but a
     simple one is done in a helper process that can be stopped (see blend_worker)."""
-    from . import blend_worker as W
+    from .. import blend_worker as W
     mk = _blend_maker(kind, shape, calls)
     if W.in_worker or _blend_simple(mk, shape):
         return _blend_build(mk, shape)
@@ -1883,7 +1885,7 @@ def _largest_blend(make, shape, edge_list, size, add=None):
     """The largest size below `size` that works (binary search), or None — for a helpful error message. The whole
     search gets the time one blend does."""
     import time
-    from . import blend_worker
+    from .. import blend_worker
     if len(edge_list) > 24:
         return None
     lo, hi, cut_short = 0.0, float(size), False
@@ -2065,7 +2067,7 @@ def edges_on(shape, edge_list, tol=None):
 def _has_smooth_neighbours(shape, edge_list):
     """True if any of the edges carries on smoothly into an edge that isn't one of them (round a fillet, say) —
     so a chamfer that follows tangent chains would bevel more than was picked."""
-    from .selection_tools import tangent_edges
+    from ..selection_tools import tangent_edges
     all_e = edges(shape)
     picked = {i for i, e in enumerate(all_e) if any(e.IsSame(x) for x in edge_list)}
     for i in picked:
