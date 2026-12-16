@@ -34,7 +34,6 @@ OCP_IMPORTS = {
     "plugin_examples/laser_box.py",
     "plugin_examples/lighten.py",
     "plugin_examples/timing_pulley.py",
-    "sheetmetal.py",
 }
 
 # TopoDS_Shape's methods: code calling these on a shape assumes the shape is OpenCascade's
@@ -64,7 +63,6 @@ KERNEL_OCP_NAMES = {
     "body_options.py": 17,
     "plugin_examples/laser_box.py": 1,
     "plugin_examples/lighten.py": 1,
-    "sheetmetal.py": 7,
 }
 
 

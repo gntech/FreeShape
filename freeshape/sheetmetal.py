@@ -59,29 +59,19 @@ def apply(M, p):
 
 
 def _polygon_face(pts3):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeFace
-    mp = BRepBuilderAPI_MakePolygon()
-    for q in pts3:
-        mp.Add(K._pnt(q))
-    mp.Close()
-    return BRepBuilderAPI_MakeFace(mp.Wire(), True).Face()
+    return K.polygon_face(pts3)
 
 
 def _prism(face, vec):
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    return BRepPrimAPI_MakePrism(face, K._vec(vec)).Shape()
+    return K.prism(face, vec)
 
 
 def _moved(shape, M):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    return BRepBuilderAPI_Transform(shape, K.trsf_from_matrix(M), True).Shape()
+    return K.transform_matrix(shape, M)
 
 
 def _unify(shape):
-    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-    u = ShapeUpgrade_UnifySameDomain(shape, True, True, True)
-    u.Build()
-    return u.Shape()
+    return K.unify(shape)
 
 
 def _inside_point(face):
@@ -94,18 +84,7 @@ def _inside_point(face):
 
 def _face_contains(face, pt2, tol=1e-6):
     """Is the 2D point inside (or on) a planar face lying in z = 0?"""
-    from OCP.BRepClass import BRepClass_FaceClassifier
-    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
-    from OCP.gp import gp_Pnt2d
-    from OCP.BRep import BRep_Tool
-    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
-    surf = BRep_Tool.Surface_s(face)
-    pr = GeomAPI_ProjectPointOnSurf(K._pnt((pt2[0], pt2[1], 0.0)), surf)
-    if pr.NbPoints() < 1:
-        return False
-    u, v = pr.LowerDistanceParameters()
-    c = BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), tol)
-    return c.State() in (TopAbs_IN, TopAbs_ON)
+    return K.face_contains(face, (pt2[0], pt2[1], 0.0), tol)
 
 
 # --------------------------------------------------------------------------- the model
@@ -249,9 +228,7 @@ def add_flange(shape, model: SheetModel, panel, a, b, o, length, angle, radius=N
     d3 = np.array([d[0], d[1], 0.0])
     # bend: the edge's cross-section swept about the bend axis (in the panel's local coordinates)
     sect = _polygon_face([a3, a3 + d3 * w, a3 + d3 * w + zv * t, a3 + zv * t])
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
-    from OCP.gp import gp_Ax1
-    bend_solid = BRepPrimAPI_MakeRevol(sect, gp_Ax1(K._pnt(Q), K._dir(k_ax)), th).Shape()
+    bend_solid = K.revolve_shape(sect, Q, k_ax, th)
     # the new panel: local u along the edge, v away from the bend, same z side as its parent
     L_fold = frame(apply(Rot, a3), Rot[:3, :3] @ d3, Rot[:3, :3] @ zv)      # local y = the rotated outward
     ba = m.bend_allowance(angle, R)
@@ -417,8 +394,6 @@ def _relief_square(rel, z0, z1):
 
 def _cut_relief(shape, m, panel, rel, bends):
     """Cut the notch out of the folded part: the panel's corner, and the end of each bend next to it."""
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
-    from OCP.gp import gp_Ax1
     t = m.thickness
     eps = 1e-3 * max(t, 1.0)
     tools = [_relief_square(rel, -eps, t + eps)]
@@ -440,8 +415,7 @@ def _cut_relief(shape, m, panel, rel, bends):
         p0, p1 = a + d * lo_, a + d * hi_
         sect = _polygon_face([(p0[0], p0[1], -eps), (p1[0], p1[1], -eps), (p1[0], p1[1], t + eps),
                               (p0[0], p0[1], t + eps)])
-        piece = BRepPrimAPI_MakeRevol(sect, gp_Ax1(K._pnt(bd["Q"]), K._dir(bd["axis"])),
-                                      bd["theta"] + 1e-6).Shape()
+        piece = K.revolve_shape(sect, bd["Q"], bd["axis"], bd["theta"] + 1e-6)
         tools.append(piece)
     for tool in tools:
         shape = K.cut(shape, _moved(tool, panel["fold"]))
