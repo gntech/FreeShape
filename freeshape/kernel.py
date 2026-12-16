@@ -329,6 +329,61 @@ def edge_geometry(edge) -> dict:
     return {"type": "other"}
 
 
+# --------------------------------------------------------------------------- surface and curve queries
+
+def _geomabs_names(pairs):
+    import OCP.GeomAbs as G
+    return {getattr(G, "GeomAbs_" + occ): name for occ, name in pairs}
+
+
+_SURFACE_TYPES = _geomabs_names([
+    ("Plane", "plane"), ("Cylinder", "cylinder"), ("Cone", "cone"), ("Sphere", "sphere"), ("Torus", "torus"),
+    ("BezierSurface", "bezier"), ("BSplineSurface", "bspline"), ("SurfaceOfRevolution", "revolution"),
+    ("SurfaceOfExtrusion", "extrusion"), ("OffsetSurface", "offset"), ("OtherSurface", "other"),
+])
+_CURVE_TYPES = _geomabs_names([
+    ("Line", "line"), ("Circle", "circle"), ("Ellipse", "ellipse"), ("Hyperbola", "hyperbola"),
+    ("Parabola", "parabola"), ("BezierCurve", "bezier"), ("BSplineCurve", "bspline"), ("OffsetCurve", "offset"),
+    ("OtherCurve", "other"),
+])
+
+
+def surface_type(face) -> str:
+    """plane, cylinder, cone, sphere, torus, bezier, bspline, revolution, extrusion, offset or other."""
+    return _SURFACE_TYPES.get(BRepAdaptor_Surface(face).GetType(), "other")
+
+
+def curve_type(edge) -> str:
+    """line, circle, ellipse, hyperbola, parabola, bezier, bspline, offset or other."""
+    return _CURVE_TYPES.get(BRepAdaptor_Curve(edge).GetType(), "other")
+
+
+def sphere_centre(face) -> np.ndarray:
+    """The centre of a spherical face."""
+    return _np(BRepAdaptor_Surface(face).Sphere().Location())
+
+
+def normal_at_middle(face) -> np.ndarray:
+    """The face's normal (not scaled to unit length) at the middle of its parameter range, pointing out of the
+    material."""
+    from OCP.BRepLProp import BRepLProp_SLProps
+    ad = BRepAdaptor_Surface(face)
+    u = (ad.FirstUParameter() + ad.LastUParameter()) / 2
+    v = (ad.FirstVParameter() + ad.LastVParameter()) / 2
+    n = _np(BRepLProp_SLProps(ad, u, v, 1, 1e-7).Normal())
+    return -n if face.Orientation() == TopAbs_REVERSED else n
+
+
+def tangent_at_middle(edge):
+    """(point, tangent) at the middle of an edge's parameter range; the tangent is the curve's derivative, not
+    scaled to unit length."""
+    ad = BRepAdaptor_Curve(edge)
+    t = (ad.FirstParameter() + ad.LastParameter()) / 2
+    p, v = gp_Pnt(), gp_Vec()
+    ad.D1(t, p, v)
+    return _np(p), np.array([v.X(), v.Y(), v.Z()])
+
+
 # --------------------------------------------------------------------------- measurements / signatures
 
 _VOLUME_CACHE = {}
