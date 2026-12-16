@@ -280,6 +280,11 @@ impl Region {
         self.r.loops.is_empty()
     }
 
+    /// The region grown by d all round (shrunk when negative); corners it grows round become arcs.
+    fn offset(&self, d: f64) -> PyResult<Region> {
+        Ok(Region { r: self.r.offset(d).map_err(err)? })
+    }
+
     fn contains(&self, p: &Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(self.r.contains(v2(p)?))
     }
@@ -752,6 +757,31 @@ fn extrude(py: Python<'_>, profile: &Profile, frame: &Frame, distance: f64, feat
     Ok(brep(py.detach(|| sweep::extrude(&profile.p, &frame.f, distance, feature)).map_err(err)?))
 }
 
+/// The profile, placed in `frame`, carried along a path from the frame's origin, starting along its z and staying
+/// square to the path. legs: ("line", length), ("arc", radius, angle, axis) — a bend turning toward axis × heading
+/// —, ("turn", angle, axis) — a sharp corner filled by turning the profile's outside about it — or
+/// ("miter", angle, axis) — a sharp corner between two straight legs, cut on the plane that bisects it.
+#[pyfunction]
+fn sweep_along(py: Python<'_>, profile: &Profile, frame: &Frame, legs: &Bound<'_, PyList>, feature: &str) -> PyResult<Brep> {
+    let mut out = Vec::new();
+    for leg in legs.iter() {
+        let t = leg.cast::<PyTuple>()?;
+        let kind: String = t.get_item(0)?.extract()?;
+        out.push(match kind.as_str() {
+            "line" => sweep::Leg::Line { length: t.get_item(1)?.extract()? },
+            "arc" => sweep::Leg::Arc {
+                radius: t.get_item(1)?.extract()?,
+                angle: t.get_item(2)?.extract()?,
+                axis: v3(&t.get_item(3)?)?,
+            },
+            "turn" => sweep::Leg::Turn { angle: t.get_item(1)?.extract()?, axis: v3(&t.get_item(2)?)? },
+            "miter" => sweep::Leg::Miter { angle: t.get_item(1)?.extract()?, axis: v3(&t.get_item(2)?)? },
+            _ => return Err(PyValueError::new_err("a leg is line, arc, turn or miter")),
+        });
+    }
+    Ok(brep(py.detach(|| sweep::along(&profile.p, &frame.f, &out, feature)).map_err(err)?))
+}
+
 /// The profile, placed in `frame`, turned by `angle` radians about the axis through `origin` along `axis`.
 #[pyfunction]
 fn revolve(
@@ -844,6 +874,7 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(torus, m)?,
         wrap_pyfunction!(extrude, m)?,
         wrap_pyfunction!(revolve, m)?,
+        wrap_pyfunction!(sweep_along, m)?,
         wrap_pyfunction!(union, m)?,
         wrap_pyfunction!(difference, m)?,
         wrap_pyfunction!(intersection, m)?,

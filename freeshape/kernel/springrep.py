@@ -925,7 +925,7 @@ def outer_wire(face):
     """The outer boundary of a face."""
     if isinstance(face, SketchFace):
         return SketchWire(face, 0)
-    raise NotSupported("springrep backend: a solid's face's outer wire isn't supported yet")
+    return SketchWire(_face_as_region(face), 0)
 
 
 def face_loops(face) -> int:
@@ -1209,11 +1209,10 @@ def transformed(shape, trsf):
     """A copy of the shape moved by a transform handle."""
     M = np.asarray(trsf, float)
     if isinstance(shape, SketchFace):
-        if np.linalg.det(M[:3, :3]) < 0:
-            raise NotSupported("springrep backend: mirroring a sketch region isn't supported yet")
         pl = shape.plane
-        return SketchFace(Plane(M[:3, :3] @ pl.origin + M[:3, 3], M[:3, :3] @ pl.xdir, M[:3, :3] @ pl.normal),
-                          shape.region)
+        x, y = M[:3, :3] @ pl.xdir, M[:3, :3] @ pl.ydir       # (u, v) stay; a mirror turns the normal round
+        n = np.cross(x, y)
+        return SketchFace(Plane(M[:3, :3] @ pl.origin + M[:3, 3], x, n / np.linalg.norm(n)), shape.region)
     if isinstance(shape, Group):
         return compound([transformed(x, M) for x in shape.items])
     if isinstance(shape, SketchWire):
@@ -1381,6 +1380,8 @@ def prism(shape, vec):
     """A sketch region swept straight along vector vec, square to its plane or at a slant."""
     if isinstance(shape, Group):
         return fuse_all([prism(x, vec) for x in shape.items])
+    if isinstance(shape, Sub) and shape.kind == "face":
+        shape = _face_as_region(shape)
     if not isinstance(shape, SketchFace):
         raise NotSupported(f"springrep backend: only flat regions can be swept into prisms yet, not "
                            f"{shape_type(shape)}s")
@@ -1437,6 +1438,9 @@ def explore(shape, kind):
             return [shape]
         if isinstance(shape, SketchFace):
             return [SketchWire(shape, i) for i in range(len(shape.loops()))]
+        if isinstance(shape, Sub) and shape.kind == "face":
+            rf = _face_as_region(shape)
+            return [SketchWire(rf, i) for i in range(len(rf.loops()))]
         if isinstance(shape, (Body, Sub)):
             raise NotSupported("springrep backend: a solid's wires aren't supported yet")
         return []
@@ -2030,3 +2034,203 @@ def scale(shape, centre, factor):
     f = float(factor)
     c = np.asarray(centre, float)
     return Body(_body(shape).b.affine((f * np.eye(3)).tolist(), tuple(c - f * c)))
+
+
+# ---------------------------------------------------------------------------------------------------- flat faces of solids as regions
+def _edge_seg(b, e, rev, pl: Plane, name):
+    """A solid's edge, along its face's loop, as a region segment tuple in the plane's (u, v)."""
+    c = b.edge_curve(e)
+    v0, v1 = (np.array(b.vertex_point(v), float) for v in b.edge_vertices(e))
+    if rev:
+        v0, v1 = v1, v0
+    if c["kind"] == "line":
+        return ("line", pl.to_local(v0), pl.to_local(v1), name)
+    if c["kind"] == "circle":
+        ctr, r = pl.to_local(c["origin"]), float(c["radius"])
+        t0, t1 = c["range"]
+        if abs((t1 - t0) - math.tau) < 1e-9:                       # a whole circle
+            a0 = math.atan2(*reversed(np.subtract(pl.to_local(v0), ctr)))
+            sw = math.tau if float(np.asarray(c["z"], float) @ pl.normal) > 0 else -math.tau
+            return ("arc", ctr, r, a0, -sw if rev else sw, name)
+        pm = pl.to_local(b.edge_eval(e, (t0 + t1) / 2))
+        arc = _arc_through(pl.to_local(v0), pm, pl.to_local(v1))
+        return ("arc", *arc, name)
+    raise NotSupported(f"springrep backend: a face bounded by {c['kind']} edges can't be read as a flat region yet")
+
+
+def _face_as_region(face) -> SketchFace:
+    """A flat face of a solid as a sketch region on its plane (facing out of the material)."""
+    if isinstance(face, SketchFace):
+        return face
+    if not (isinstance(face, Sub) and face.kind == "face"):
+        raise KernelError("springrep backend: expected a face")
+    pl = planar_face_plane(face, outward=True)
+    if pl is None:
+        raise NotSupported("springrep backend: only flat faces of solids can be read as regions yet")
+    b = face.body.b
+    loops = [_ccw([_edge_seg(b, e, rev, pl, f"e{e}") for e, rev in loop]) for loop in b.face_loops(face.i)]
+    region = sr.Region([loops[0]])
+    for hole in loops[1:]:
+        region = region.combine(sr.Region([hole]), "cut")
+    return SketchFace(pl, region)
+
+
+def offset_wire(wire, dist):
+    """A planar closed wire grown (+) or shrunk (−) by dist; None if that can't be done."""
+    if abs(dist) < 1e-9:
+        return wire
+    face = wire_face(wire)
+    try:
+        grown = face.region.offset(float(dist))
+    except sr.SpringrepError:
+        try:                                    # corners whose arcs shrink to nothing become sharp ones
+            grown = _sharpened(face.region, float(dist)).offset(float(dist))
+        except (sr.SpringrepError, KernelError):
+            return None
+    if grown.is_empty():
+        return None
+    return SketchWire(SketchFace(face.plane, grown), 0)
+
+
+# ---------------------------------------------------------------------------------------------------- sweeps along paths
+def _seg_on(s, src: Plane, dst: Plane):
+    """A region segment tuple on plane src, as one on the coplanar plane dst (which may face the other way)."""
+    flip = float(np.asarray(src.normal) @ np.asarray(dst.normal)) < 0
+
+    def m(uv):
+        return dst.to_local(src.to_world(*uv))
+    if s[0] == "line":
+        return ("line", m(s[1]), m(s[2]), _seg_name(s[3]))
+    c, r, a0, sw = s[1], s[2], s[3], s[4]
+    c2 = m(c)
+    p0 = m((c[0] + r * math.cos(a0), c[1] + r * math.sin(a0)))
+    return ("arc", c2, r, math.atan2(p0[1] - c2[1], p0[0] - c2[0]), -sw if flip else sw, _seg_name(s[5]))
+
+
+def _region_on(face: SketchFace, dst: Plane):
+    """The face's region drawn on the coplanar plane dst."""
+    out = None
+    for piece in face.region.pieces():
+        loops = [_ccw([_seg_on(s, face.plane, dst) for s in loop]) for loop in piece.loops()]
+        r = sr.Region([loops[0]])
+        for hole in loops[1:]:
+            r = r.combine(sr.Region([hole]), "cut")
+        out = r if out is None else out.combine(r, "add")
+    return out
+
+
+def _path(spine):
+    """The spine's edges end to end, each as (kind, start, start tangent, end, end tangent, length, centre)."""
+    es = edges(spine)
+    if not es:
+        raise KernelError("Select a path")
+    ends = [_ends(e) for e in es]
+    tol = 10 * _join_tol(es)
+    fwd = [True] * len(es)
+    if len(es) > 1:                                          # the first edge runs toward the second
+        a, b = ends[0]
+        fwd[0] = min(np.linalg.norm(b - q) for q in ends[1]) <= min(np.linalg.norm(a - q) for q in ends[1])
+    tail = ends[0][1] if fwd[0] else ends[0][0]
+    for i in range(1, len(es)):
+        a, b = ends[i]
+        if np.linalg.norm(a - tail) < tol:
+            fwd[i], tail = True, b
+        elif np.linalg.norm(b - tail) < tol:
+            fwd[i], tail = False, a
+        else:
+            raise KernelError("Path edges must connect end to end")
+    out = []
+    for e, f in zip(es, fwd):
+        kind = curve_type(e)
+        if kind not in ("line", "circle"):
+            raise NotSupported(f"springrep backend: sweeping along {kind} edges isn't supported yet")
+        p, d = _edge_at(e, [0.0, 1.0] if f else [1.0, 0.0])
+        d = d if f else -d
+        t0, t1 = d[0] / np.linalg.norm(d[0]), d[1] / np.linalg.norm(d[1])
+        info = edge_info(e)
+        out.append((kind, p[0], t0, p[1], t1, edge_length(e),
+                    np.asarray(info["center"], float) if kind == "circle" else None,
+                    float(info["r"]) if kind == "circle" else None))
+    return out
+
+
+def _corner(h1, h2):
+    """(angle, axis) of the turn from heading h1 to h2; None if they're one."""
+    ax = np.cross(h1, h2)
+    s, c = float(np.linalg.norm(ax)), float(h1 @ h2)
+    if s < 1e-9 and c > 0:
+        return None
+    return math.atan2(s, c), (ax / s if s > 1e-12 else any_perpendicular(h1))
+
+
+@_k
+def pipe_shell(spine, wire, support=None, binormal=None):
+    """The closed wire swept along the spine into a solid, square to the path: straight legs, circular bends and
+    sharp corners (mitered between straight legs). (support / binormal aren't needed: the profile keeps its
+    turn about the path as it goes.)"""
+    path = _path(spine)
+    kind0, p0, t0 = path[0][:3]
+    face = wire_face(wire) if not isinstance(wire, SketchFace) else wire
+    pl = face.plane
+    n = np.asarray(pl.normal, float)
+    if abs(abs(float(n @ t0)) - 1) > 1e-7 or abs(float((p0 - pl.origin) @ n)) > 1e-6 * max(1.0, _scale_of(face)):
+        raise NotSupported("springrep backend: the profile must lie at the path's start, square to it")
+    x = np.asarray(pl.xdir, float)
+    start = Plane(np.asarray(p0, float), x, np.asarray(t0, float))
+    region = _region_on(face, start)
+    legs = []
+    for i, (kind, a, ta, b, tb, length, c, r) in enumerate(path):
+        if i:
+            turn = _corner(path[i - 1][4], ta)
+            if turn is not None:
+                both_straight = kind == "line" and path[i - 1][0] == "line"
+                legs.append(("miter" if both_straight else "turn", turn[0], tuple(map(float, turn[1]))))
+        if kind == "line":
+            legs.append(("line", float(length)))
+        else:
+            toward = (c - a) / np.linalg.norm(c - a)
+            legs.append(("arc", float(r), float(length / r), tuple(map(float, np.cross(ta, toward)))))
+    closed = len(path) > 1 and np.linalg.norm(path[-1][3] - path[0][1]) < 10 * _join_tol(edges(spine))
+    if closed:
+        turn = _corner(path[-1][4], path[0][2])
+        if turn is not None and path[-1][0] == "line" and path[0][0] == "line":
+            legs.append(("miter", turn[0], tuple(map(float, turn[1]))))
+    feat = _feature("sweep")
+    parts = [sr.sweep_along(prof, _plane_frame(start), legs, feat) for prof in region.profiles()]
+    return Body(parts[0] if len(parts) == 1 else sr.union_all(parts))
+
+
+def _line_meet(a, b):
+    """Where the lines of segments a and b cross; None if they're parallel."""
+    p, r = np.asarray(a[1], float), np.subtract(a[2], a[1])
+    q, t = np.asarray(b[1], float), np.subtract(b[2], b[1])
+    den = r[0] * t[1] - r[1] * t[0]
+    if abs(den) < 1e-14:
+        return None
+    k = ((q - p)[0] * t[1] - (q - p)[1] * t[0]) / den
+    return tuple(map(float, p + k * r))
+
+
+def _sharpened(region, d):
+    """The region with each convex arc that offsetting by d would shrink to nothing, between two straight sides,
+    replaced by the corner the sides meet at."""
+    loops = []
+    for loop in region.loops():
+        loop = list(_plain(loop))
+        changed = True
+        while changed:
+            changed = False
+            for i, sg in enumerate(loop):
+                n = len(loop)
+                prev, nxt = loop[i - 1], loop[(i + 1) % n]
+                if sg[0] == "arc" and sg[2] + d * (1 if sg[4] > 0 else -1) <= 1e-9 and prev[0] == nxt[0] == "line":
+                    x = _line_meet(prev, nxt)
+                    if x is None:
+                        continue
+                    loop[i - 1] = ("line", prev[1], x, prev[3])
+                    loop[(i + 1) % n] = ("line", x, nxt[2], nxt[3])
+                    del loop[i]
+                    changed = True
+                    break
+        loops.append(loop)
+    return sr.Region(loops)

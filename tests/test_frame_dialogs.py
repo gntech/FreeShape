@@ -102,7 +102,7 @@ def sub_index(doc, item, kind):
     """Index of a selection item (face / edge) within its part: the key of an on-screen click."""
     pid, sub = F.resolve(doc.state, item[1], kind)
     every = K.faces(doc.state.parts[pid].shape) if kind == "face" else K.edges(doc.state.parts[pid].shape)
-    return pid, next(i for i, s in enumerate(every) if s.IsSame(sub))
+    return pid, next(i for i, s in enumerate(every) if K.same(s, sub))
 
 
 def vertex_index(doc, part, point):

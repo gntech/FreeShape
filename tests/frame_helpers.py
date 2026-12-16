@@ -70,14 +70,9 @@ def union_volume(parts):
 
 def bbox(shape_or_parts):
     """Tight bounding box (from the surfaces themselves): (low corner, high corner)."""
-    from OCP.Bnd import Bnd_Box
-    from OCP.BRepBndLib import BRepBndLib
     shapes = shape_or_parts if isinstance(shape_or_parts, (list, tuple)) else [shape_or_parts]
-    box = Bnd_Box()
-    for s in shapes:
-        BRepBndLib.AddOptimal_s(getattr(s, "shape", s), box, False, False)
-    lo, hi = box.CornerMin(), box.CornerMax()
-    return np.array([lo.X(), lo.Y(), lo.Z()]), np.array([hi.X(), hi.Y(), hi.Z()])
+    lo, hi = K.optimal_bbox([getattr(s, "shape", s) for s in shapes])
+    return np.asarray(lo, float), np.asarray(hi, float)
 
 
 def add_box(doc, x0, y0, x1, y1, depth):
