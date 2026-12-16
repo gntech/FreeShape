@@ -72,13 +72,54 @@ class Sub:
 
 
 class SketchFace:
-    __slots__ = ("plane", "region")
+    __slots__ = ("plane", "region", "_loops")
 
     def __init__(self, plane: Plane, region):
-        self.plane, self.region = plane, region
+        self.plane, self.region, self._loops = plane, region, None
+
+    def loops(self):
+        """The region's loops (outline first), each a list of segment tuples in (u, v)."""
+        if self._loops is None:
+            self._loops = self.region.loops()
+        return self._loops
 
     def __repr__(self):
         return f"<springrep sketch region on {self.plane.origin.tolist()}>"
+
+
+class SketchEdge:
+    """One boundary segment of a sketch region: loop `loop`, segment `k`."""
+    __slots__ = ("face", "loop", "k")
+
+    def __init__(self, face: SketchFace, loop: int, k: int):
+        self.face, self.loop, self.k = face, loop, k
+
+    def seg(self):
+        return self.face.loops()[self.loop][self.k]
+
+    def points(self, ts):
+        """World points and derivatives at parameters ts in [0, 1]."""
+        p, d = _seg_points(self.seg(), np.asarray(ts, float))
+        pl = self.face.plane
+        x, y = np.asarray(pl.xdir, float), np.asarray(pl.ydir, float)
+        return np.asarray(pl.origin, float) + np.outer(p[:, 0], x) + np.outer(p[:, 1], y), \
+            np.outer(d[:, 0], x) + np.outer(d[:, 1], y)
+
+
+class SketchWire:
+    """One loop of a sketch region."""
+    __slots__ = ("face", "loop")
+
+    def __init__(self, face: SketchFace, loop: int):
+        self.face, self.loop = face, loop
+
+
+class Group:
+    """Shapes held together that aren't all solids (sketch regions, say): a compound."""
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = list(items)
 
 
 def _body(shape, what="a solid") -> Body:
@@ -423,6 +464,8 @@ def _face_edges(body: Body, f: int) -> list[int]:
 
 
 def faces(shape):
+    if isinstance(shape, Group):
+        return [f for x in shape.items for f in faces(x)]
     if isinstance(shape, Body):
         return [Sub(shape, "face", i) for i in shape.b.face_ids()]
     if isinstance(shape, SketchFace) or (isinstance(shape, Sub) and shape.kind == "face"):
@@ -439,7 +482,13 @@ def edges(shape):
         if shape.kind == "edge":
             return [shape]
     if isinstance(shape, SketchFace):
-        raise KernelError("springrep backend: a sketch region's edges aren't supported yet")
+        return [SketchEdge(shape, i, k) for i, loop in enumerate(shape.loops()) for k in range(len(loop))]
+    if isinstance(shape, SketchWire):
+        return [SketchEdge(shape.face, shape.loop, k) for k in range(len(shape.face.loops()[shape.loop]))]
+    if isinstance(shape, SketchEdge):
+        return [shape]
+    if isinstance(shape, Group):
+        return [e for x in shape.items for e in edges(x)]
     return []
 
 
@@ -451,11 +500,11 @@ def solids(shape):
 
 
 def compound(shapes):
-    bodies = [_body(s, "solids") for s in shapes]
-    if not bodies:
-        raise KernelError("springrep backend: an empty compound isn't supported")
-    b = bodies[0].b
-    for o in bodies[1:]:
+    shapes = [x for s in shapes for x in (s.items if isinstance(s, Group) else [s])]
+    if not shapes or not all(isinstance(x, Body) for x in shapes):
+        return Group(shapes)
+    b = shapes[0].b
+    for o in shapes[1:]:
         b = b.joined(o.b)
     return Body(b)
 
@@ -467,18 +516,32 @@ def shape_type(shape) -> str:
         return shape.kind
     if isinstance(shape, SketchFace):
         return "face"
+    if isinstance(shape, SketchEdge):
+        return "edge"
+    if isinstance(shape, SketchWire):
+        return "wire"
+    if isinstance(shape, Group):
+        return "compound"
     return "shape"
 
 
 def same(a, b) -> bool:
     if isinstance(a, Sub) and isinstance(b, Sub):
         return a.body is b.body and a.kind == b.kind and a.i == b.i
+    if isinstance(a, SketchEdge) and isinstance(b, SketchEdge):
+        return a.face is b.face and a.loop == b.loop and a.k == b.k
+    if isinstance(a, SketchWire) and isinstance(b, SketchWire):
+        return a.face is b.face and a.loop == b.loop
     return a is b
 
 
 def shape_key(shape) -> int:
     if isinstance(shape, Sub):
         return hash((id(shape.body), shape.kind, shape.i))
+    if isinstance(shape, SketchEdge):
+        return hash((id(shape.face), "edge", shape.loop, shape.k))
+    if isinstance(shape, SketchWire):
+        return hash((id(shape.face), "wire", shape.loop))
     return hash(id(shape))
 
 
@@ -517,10 +580,12 @@ def bbox(shape):
     elif isinstance(shape, Sub):
         p = vertex_points(shape) if shape.kind == "vertex" else discretize_edge(shape, 1e-4)
         lo, hi = p.min(axis=0), p.max(axis=0)
-    elif isinstance(shape, SketchFace):
-        pts = [shape.plane.to_world(*p) for loop in shape.region.loops() for s in loop
-               for p in _seg_points(s, np.linspace(0, 1, 65))[0]]
-        lo, hi = np.min(pts, axis=0), np.max(pts, axis=0)
+    elif isinstance(shape, (SketchFace, SketchWire, SketchEdge)):
+        pts = np.vstack([e.points(np.linspace(0, 1, 65))[0] for e in edges(shape)])
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+    elif isinstance(shape, Group) and shape.items:
+        boxes = [bbox(x) for x in shape.items]
+        lo, hi = np.min([b[0] for b in boxes], axis=0), np.max([b[1] for b in boxes], axis=0)
     else:
         return np.zeros(3), np.zeros(3)
     return np.asarray(lo, float), np.asarray(hi, float)
@@ -535,6 +600,11 @@ def area_centroid(shape):
         a, (u, v) = _region_area_centroid(shape.region)
         return a, shape.plane.to_world(u, v)
     fs = faces(shape)
+    if any(isinstance(f, SketchFace) for f in fs):
+        ac = [area_centroid(f) for f in fs]
+        areas, cents = np.array([a for a, _ in ac]), np.array([c for _, c in ac]).reshape(-1, 3)
+        a = float(areas.sum())
+        return a, (areas @ cents / a if a else np.zeros(3))
     areas = np.array([f.body.b.face_area(f.i) for f in fs])
     cents = np.array([f.body.b.face_centroid(f.i) for f in fs]).reshape(-1, 3)
     a = float(areas.sum())
@@ -609,7 +679,27 @@ def _edge_centroid(b, e, t0, t1):
     return speed @ p / speed.sum()
 
 
+def _sketch_edge_info(e: SketchEdge) -> dict:
+    s = e.seg()
+    ts, w = (_GL_X + 1) / 2, _GL_W / 2
+    p, d = e.points(ts)
+    speed = np.linalg.norm(d, axis=1) * w
+    length = float(speed.sum())
+    info = {"kind": "edge", "len": length, "c": (speed @ p / length).tolist()}
+    a, b = e.points([0.0, 1.0])[0]
+    if s[0] == "line":
+        info.update(type=CURVE_CODE["line"], d=((b - a) / np.linalg.norm(b - a)).tolist(), p0=a.tolist(), p1=b.tolist())
+    else:
+        pl = e.face.plane
+        n = np.asarray(pl.normal, float)
+        info.update(type=CURVE_CODE["circle"], r=float(s[2]), center=pl.to_world(*s[1]).tolist(),
+                    axis=(n if s[4] > 0 else -n).tolist())
+    return info
+
+
 def edge_info(edge) -> dict:
+    if isinstance(edge, SketchEdge):
+        return _sketch_edge_info(edge)
     if not (isinstance(edge, Sub) and edge.kind == "edge"):
         raise KernelError("springrep backend: edge_info needs an edge")
     b = edge.body.b
@@ -635,6 +725,15 @@ def edge_info(edge) -> dict:
 
 
 def discretize_edge(e, defl=0.01, ang_defl=EDGE_ANGLE) -> np.ndarray:
+    if isinstance(e, SketchEdge):
+        s = e.seg()
+        if s[0] == "line":
+            n = 2
+        else:
+            r, sw = s[2], abs(s[4])
+            step = min(ang_defl, 2 * math.acos(max(-1.0, 1 - defl / r)) if defl < r else ang_defl)
+            n = max(2, int(math.ceil(sw / max(step, 1e-6))) + 1)
+        return e.points(np.linspace(0, 1, n))[0]
     return np.array(e.body.b.edge_points(e.i, float(defl), float(ang_defl)), float).reshape(-1, 3)
 
 
@@ -745,3 +844,97 @@ def shape_from_brep(data: bytes):
     if len(bodies) != 1:
         raise KernelError("Stored part copy is unreadable")
     return Body(bodies[0])
+
+
+def outer_wire(face):
+    """The outer boundary of a face."""
+    if isinstance(face, SketchFace):
+        return SketchWire(face, 0)
+    raise NotSupported("springrep backend: a solid's face's outer wire isn't supported yet")
+
+
+def face_loops(face) -> int:
+    if isinstance(face, SketchFace):
+        return len(face.loops())
+    if isinstance(face, Sub) and face.kind == "face":
+        return len(face.body.b.face_loops(face.i))
+    return 0
+
+
+def edge_midpoint(edge) -> np.ndarray:
+    """The point at the middle of an edge's parameter range."""
+    if isinstance(edge, SketchEdge):
+        return edge.points([0.5])[0][0]
+    t0, t1 = edge.body.b.edge_curve(edge.i)["range"]
+    return np.array(edge.body.b.edge_eval(edge.i, (t0 + t1) / 2))
+
+
+def seam_edge_indices(shape) -> set:
+    """Indices (in edges() order) of the seams: edges a face meets itself along, as round a cylinder."""
+    body = _body(shape)
+    out = set()
+    for k, e in enumerate(body.b.edge_ids()):
+        fs = body.b.edge_faces(e)
+        if len(fs) != len(set(fs)):
+            out.add(k)
+    return out
+
+
+def edge_line(edge):
+    """(point, direction) if the edge is straight, else None."""
+    if isinstance(edge, SketchEdge):
+        i = _sketch_edge_info(edge)
+        return (np.array(i["p0"]), np.array(i["d"])) if "d" in i else None
+    c = edge.body.b.edge_curve(edge.i)
+    if c["kind"] != "line":
+        return None
+    return np.array(c["origin"], float), np.array(c["dir"], float)
+
+
+def intersects(a, b) -> bool:
+    la, ha = bbox(a)
+    lb, hb = bbox(b)
+    if np.any(ha < lb - 1e-6) or np.any(hb < la - 1e-6):
+        return False
+    try:
+        return volume(common(a, b)) > 1e-9
+    except KernelError:
+        return False
+
+
+@_k
+def export_stl(shapes, path, defl=0.05, angle=17.0):
+    """Binary STL, its facets within defl (mm) of the true surface. (springrep's display mesh keeps its own turn
+    limit: `angle` isn't used yet.)"""
+    import struct
+    if defl <= 0 or angle <= 0:
+        raise KernelError("The STL deviation and angle must be more than 0")
+    m = tessellate(compound(list(shapes)) if len(shapes) != 1 else shapes[0], float(defl))
+    v = m.verts.astype(np.float32)[m.tris]
+    n = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+    rec = np.zeros(len(v), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+    rec["n"], rec["v"] = n, v
+    with open(path, "wb") as fh:
+        fh.write(b"FreeShape springrep STL".ljust(80, b" "))
+        fh.write(struct.pack("<I", len(v)))
+        fh.write(rec.tobytes())
+
+
+def smooth_edges(shape, edge_list) -> list:
+    """Which of these edges of `shape` are smooth joins (the faces either side meet with no corner, within 1e-3
+    radians), in the same order."""
+    body = _body(shape)
+    out = []
+    for e in edge_list:
+        if not (isinstance(e, Sub) and e.body is body and e.kind == "edge"):
+            out.append(False)
+            continue
+        fs = body.b.edge_faces(e.i)
+        if len(fs) != 2 or fs[0] == fs[1]:
+            out.append(False)                           # a seam, or an edge of one face
+            continue
+        p = edge_midpoint(e)
+        n0, n1 = (np.asarray(body.b.face_normal_near(f, tuple(p)), float) for f in fs)
+        out.append(float(np.arccos(np.clip(n0 @ n1, -1.0, 1.0))) < 1e-3)
+    return out
