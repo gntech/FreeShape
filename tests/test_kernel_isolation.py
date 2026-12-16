@@ -27,7 +27,6 @@ KERNEL_DIRS = {"kernel"}
 OCP_IMPORTS = {
     "api.py",
     "plugin_examples/gridfinity.py",
-    "plugin_examples/laser_box.py",
     "plugin_examples/timing_pulley.py",
 }
 
@@ -50,7 +49,6 @@ KERNEL_OCP_NAME = re.compile(r"^(gp_|Geom|TopAbs|TopTools|TopoDS|TopExp|TopLoc|B
 # How many such uses each file may still make
 KERNEL_OCP_NAMES = {
     "api.py": 9,
-    "plugin_examples/laser_box.py": 1,
 }
 
 

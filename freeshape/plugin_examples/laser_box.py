@@ -81,11 +81,6 @@ def grow(fs, panel, d):
     """The panel with its outline pushed out by d all round (sharp corners kept), same thickness: kerf
     compensation, so that after the laser burns away d on each side the parts are the drawn size."""
     import numpy as np
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
-    from OCP.GeomAbs import GeomAbs_Intersection
-    from OCP.TopAbs import TopAbs_WIRE
-    from OCP.TopExp import TopExp_Explorer
     from freeshape import kernel as K
     if d <= 0:
         return panel
@@ -97,16 +92,10 @@ def grow(fs, panel, d):
              and abs(abs(pl.normal @ n) - 1) < 1e-9 and abs(fs.bbox(f)[0][thin] - lo[thin]) < 1e-6]
     if not faces:
         return panel
-    mo = BRepOffsetAPI_MakeOffset(faces[0], GeomAbs_Intersection)
-    mo.Perform(float(d))
-    ex = TopExp_Explorer(mo.Shape(), TopAbs_WIRE)
-    wires = []
-    while ex.More():
-        wires.append(K._as_wire(ex.Current()))
-        ex.Next()
+    wires = K.offset_outline(faces[0], d, "intersection")
     if not wires:
         return panel
-    outer = max((BRepBuilderAPI_MakeFace(w, True).Face() for w in wires), key=lambda f: fs.volume(fs.extrude(f, 1, n)))
+    outer = max((K.face_from_wire(w) for w in wires), key=lambda f: fs.volume(fs.extrude(f, 1, n)))
     return fs.extrude(outer, float(hi[thin] - lo[thin]), direction=n)
 
 
@@ -135,18 +124,11 @@ def lay_flat(fs, parts, t, gap=5.0):
 
 def write_dxf(shapes, path, gap=5.0):
     """Each shape's biggest flat face as outlines in a DXF (curves as fine polylines), laid side by side."""
-    import numpy as np
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.GeomAbs import GeomAbs_Line
     from freeshape import kernel as K
     from freeshape.dxf import DxfWriter
 
     def area(f):
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
-        g = GProp_GProps()
-        BRepGProp.SurfaceProperties_s(f, g)
-        return abs(g.Mass())
+        return abs(K.area_centroid(f)[0])
 
     dw = DxfWriter()
     dw.layer("CUT", 7)
@@ -160,15 +142,9 @@ def write_dxf(shapes, path, gap=5.0):
         face, pl = max(flats, key=lambda fp: area(fp[0]))
         lines = []
         for e in K.edges(face):
-            c = BRepAdaptor_Curve(e)
-            if c.GetType() == GeomAbs_Line:
-                ts = [c.FirstParameter(), c.LastParameter()]
-            else:
-                ts = [c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * i / 32 for i in range(33)]
             pts = []
-            for u in ts:
-                p = c.Value(u)
-                q = pl.to_local(np.array([p.X(), p.Y(), p.Z()]))
+            for p in K.edge_polyline(e, 32):
+                q = pl.to_local(p)
                 pts.append((float(q[0]), float(q[1])))
             lines.append(pts)
         allp = [q for ln in lines for q in ln]
