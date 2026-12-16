@@ -26,7 +26,6 @@ KERNEL_DIRS = {"kernel"}
 # Files that still import OCP. api.py hands OCP to plugin authors, so it is a public interface and keeps it.
 OCP_IMPORTS = {
     "api.py",
-    "body_options.py",
     "plugin_examples/gridfinity.py",
     "plugin_examples/laser_box.py",
     "plugin_examples/lighten.py",
@@ -42,7 +41,6 @@ SHAPE_METHODS = {
 
 # How many such calls each file may still make
 SHAPE_METHOD_CALLS = {
-    "body_options.py": 2,
     "plugin_examples/lighten.py": 1,
 }
 
@@ -54,7 +52,6 @@ KERNEL_OCP_NAME = re.compile(r"^(gp_|Geom|TopAbs|TopTools|TopoDS|TopExp|TopLoc|B
 # How many such uses each file may still make
 KERNEL_OCP_NAMES = {
     "api.py": 9,
-    "body_options.py": 17,
     "plugin_examples/laser_box.py": 1,
     "plugin_examples/lighten.py": 1,
 }
