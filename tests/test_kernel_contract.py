@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from freeshape.kernel import interface
-from freeshape.kernel.types import KernelError, Plane, Mesh, std_plane
+from freeshape.kernel.types import KernelError, Plane, Mesh, SHAPE_TAGS, std_plane
 
 
 def _backend(name):
@@ -265,3 +265,27 @@ def test_step_round_trip(kb, tmp_path):
     assert kb.shape_type(back) == "solid"
     assert kb.volume(back) == pytest.approx(kb.volume(s), rel=1e-6)
     assert len(kb.faces(back)) == len(kb.faces(s))
+
+
+def test_stored_shapes_are_tagged_and_read_back(kb):
+    s = kb.cut(kb.box(10, 10, 2), kb.cylinder((5, 5, -1), (0, 0, 1), 1.0, 4.0))
+    blob = kb.shape_to_brep(s)
+    assert any(blob.startswith(tag) for tag in SHAPE_TAGS.values())
+    back = kb.shape_from_brep(blob)
+    assert kb.volume(back) == pytest.approx(kb.volume(s), rel=1e-9) and len(kb.faces(back)) == len(kb.faces(s))
+
+
+def test_a_backend_refuses_another_backends_stored_shapes():
+    occ = _backend("occ")
+    sr = _backend("springrep")
+    with pytest.raises(KernelError, match="springrep"):
+        occ.shape_from_brep(sr.shape_to_brep(sr.box(1, 1, 1)))
+    with pytest.raises(KernelError, match="occ"):
+        sr.shape_from_brep(occ.shape_to_brep(occ.box(1, 1, 1)))
+
+
+def test_shapes_stored_before_tags_are_opencascades():
+    occ = _backend("occ")
+    blob = occ.shape_to_brep(occ.box(1, 2, 3))
+    legacy = blob[len(SHAPE_TAGS["occ"]):]
+    assert occ.volume(occ.shape_from_brep(legacy)) == pytest.approx(6)

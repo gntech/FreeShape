@@ -28,7 +28,7 @@ import springrep as sr
 
 from .types import (  # noqa: F401  (shared by every backend)
     KernelError, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
-    MAX_FIT_POINTS, ISO_PITCH)
+    MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
 
 EDGE_ANGLE = 0.1
 _names = itertools.count(1)
@@ -667,3 +667,17 @@ def faces_named(shape, name: str) -> list:
     """The faces of a solid that carry `name`."""
     body = _body(shape)
     return [Sub(body, "face", i) for i in body.b.faces_named(name)]
+
+
+@_k
+def shape_to_brep(shape, triangles=True) -> bytes:
+    """A solid stored exactly (springrep's own encoding), behind its format tag; shape_from_brep reads it back."""
+    return tag_shape_blob("springrep", _body(shape).b.to_bytes())
+
+
+@_k
+def shape_from_brep(data: bytes):
+    bodies = sr.from_bytes(untag_shape_blob(data, "springrep"))
+    if len(bodies) != 1:
+        raise KernelError("Stored part copy is unreadable")
+    return Body(bodies[0])

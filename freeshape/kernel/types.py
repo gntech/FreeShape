@@ -97,3 +97,28 @@ MAX_FIT_POINTS = 2000      # the most points a fitted surface takes
 # ISO 261 coarse pitches
 ISO_PITCH = {"M1.6": 0.35, "M2": 0.4, "M2.5": 0.45, "M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25,
              "M10": 1.5, "M12": 1.75, "M14": 2.0, "M16": 2.0, "M20": 2.5, "M24": 3.0}
+
+
+# ------------------------------------------------------------------------------------------------ stored shapes
+# Shapes stored in documents (shape_to_brep) start with a tag naming the backend's format, so one backend never
+# misreads another's. Blobs saved before tags existed are OpenCascade's.
+SHAPE_TAGS = {"occ": b"FSHAPE occ-brep-zlib 1\n", "springrep": b"FSHAPE springrep-codec 1\n"}
+
+
+def tag_shape_blob(fmt: str, payload: bytes) -> bytes:
+    return SHAPE_TAGS[fmt] + payload
+
+
+def untag_shape_blob(data: bytes, fmt: str) -> bytes:
+    """The payload of a stored shape in format `fmt`; KernelError if it was stored in another backend's format."""
+    for name, tag in SHAPE_TAGS.items():
+        if data.startswith(tag):
+            if name != fmt:
+                raise KernelError(f"This shape was stored by the {name} geometry kernel; the {fmt} kernel can't "
+                                  "read it")
+            return data[len(tag):]
+    if data.startswith(b"FSHAPE "):
+        raise KernelError("This shape was stored in a format this version of FreeShape doesn't know")
+    if fmt != "occ":
+        raise KernelError(f"This shape was stored by the occ geometry kernel; the {fmt} kernel can't read it")
+    return data                                          # from before tags: OpenCascade's

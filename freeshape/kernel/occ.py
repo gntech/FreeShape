@@ -13,7 +13,7 @@ import numpy as np
 
 from .types import (  # noqa: F401  (shared by every backend)
     KernelError, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
-    MAX_FIT_POINTS, ISO_PITCH)
+    MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
 from OCP.gp import gp_Pnt, gp_Vec, gp_Dir, gp_Ax1, gp_Ax2, gp_Ax3, gp_Pln, gp_Circ, gp_Trsf
 from OCP.BRepBuilderAPI import (
     BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform,
@@ -5420,8 +5420,8 @@ def located(shape, M):
 
 
 def shape_to_brep(shape, triangles=True) -> bytes:
-    """Serialise a shape (OpenCascade's native BREP text), zlib-compressed. triangles=False leaves out any
-    display mesh the shape carries (exact geometry only: smaller)."""
+    """Serialise a shape (OpenCascade's native BREP text), zlib-compressed, behind the format's tag (types.SHAPE_TAGS).
+    triangles=False leaves out any display mesh the shape carries (exact geometry only: smaller)."""
     import os, tempfile, zlib
     from OCP.BRepTools import BRepTools
     fd, path = tempfile.mkstemp(suffix=".brep")
@@ -5433,7 +5433,7 @@ def shape_to_brep(shape, triangles=True) -> bytes:
             from OCP.TopTools import TopTools_FormatVersion
             BRepTools.Write_s(shape, path, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1)
         with open(path, "rb") as fh:
-            return zlib.compress(fh.read(), 6)
+            return tag_shape_blob("occ", zlib.compress(fh.read(), 6))
     finally:
         try:
             os.remove(path)
@@ -5447,7 +5447,7 @@ def shape_from_brep(data: bytes):
     from OCP.TopoDS import TopoDS_Shape
     fd, path = tempfile.mkstemp(suffix=".brep")
     with os.fdopen(fd, "wb") as fh:
-        fh.write(zlib.decompress(data))
+        fh.write(zlib.decompress(untag_shape_blob(data, "occ")))
     try:
         shp = TopoDS_Shape()
         BRepTools.Read_s(shp, path, BRep_Builder())

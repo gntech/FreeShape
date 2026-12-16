@@ -163,6 +163,13 @@ class Kernel(Protocol):
     def export_step(self, shapes: list, path: str) -> None:
         """The shapes written to a STEP file."""
 
+    def shape_to_brep(self, shape: Shape, triangles: bool = True) -> bytes:
+        """The shape stored exactly, as documents keep it: the backend's own format behind its tag
+        (types.SHAPE_TAGS), so no backend misreads another's. triangles=False may leave out display meshes."""
+
+    def shape_from_brep(self, data: bytes) -> Shape:
+        """A shape shape_to_brep stored; KernelError for one stored in another backend's format."""
+
     def import_step(self, path: str) -> list:
         """A STEP file's solids; the whole of what it holds, as one shape in a list, when it has none."""
 
