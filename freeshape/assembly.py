@@ -131,7 +131,7 @@ def transform_frame(M, fr):
 def _adjacent_faces(shape, edge):
     out = []
     for f in K.faces(shape):
-        if any(e.IsSame(edge) for e in K.edges(f)):
+        if any(K.same(e, edge) for e in K.edges(f)):
             out.append(f)
     return out
 
@@ -139,16 +139,12 @@ def _adjacent_faces(shape, edge):
 def connector_frame(shape, kind, index, click=None):
     """A mate connector (in the part's own coordinates) for a face or edge of `shape`.
     `click` (a point near where the user clicked) chooses the end of a round face."""
-    from OCP.BRepAdaptor import BRepAdaptor_Surface, BRepAdaptor_Curve
-    from OCP.GeomAbs import GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Cone, GeomAbs_Sphere, GeomAbs_Torus, \
-        GeomAbs_Line, GeomAbs_Circle
     centre = (np.add(*K.bbox(shape))) / 2
     if kind == "face":
         f = K.faces(shape)[index]
         info = K.face_info(f)
-        ad = BRepAdaptor_Surface(f)
-        st = ad.GetType()
-        if st == GeomAbs_Plane:
+        st = K.surface_type(f)
+        if st == "plane":
             z = unit(info["n"])
             o = np.array(info["c"], float)
             # X along the longest straight edge, so square things line up squarely
@@ -159,12 +155,12 @@ def connector_frame(shape, kind, index, click=None):
                     best, x = ei["len"], np.array(ei["d"], float)
             x = unit(x - (x @ z) * z) if x is not None else perp(z)
             return {"o": o, "z": z, "x": x, "what": "flat face"}
-        if st in (GeomAbs_Cylinder, GeomAbs_Cone):
-            if st == GeomAbs_Cylinder:
+        if st in ("cylinder", "cone"):
+            if st == "cylinder":
                 p0, d, _r, zmin, zmax, _hole = K.cylinder_face_frame(f)
             else:
-                ax = ad.Cone().Axis()
-                p0, d = K._np(ax.Location()), unit(K._np(ax.Direction()))
+                p0, d = K.face_axis(f)
+                d = unit(d)
                 zs = [float((v - p0) @ d) for v in K._vertices_np(f)] or [0.0]
                 poly = [np.asarray(q, float) for e in K.edges(f) for q in K.discretize_edge(e, 0.05)]
                 zs += [float((q - p0) @ d) for q in poly]
@@ -181,29 +177,21 @@ def connector_frame(shape, kind, index, click=None):
             z = -d if end < 0 else d
             where = {-1: "end", 0: "middle", 1: "end"}[end]
             return {"o": o, "z": z, "x": perp(z), "what": f"round face ({where})"}
-        if st == GeomAbs_Sphere:
-            o = K._np(ad.Sphere().Location())
+        if st == "sphere":
+            o = K.sphere_centre(f)
             return {"o": o, "z": np.array([0, 0, 1.0]), "x": np.array([1.0, 0, 0]), "what": "sphere centre"}
-        if st == GeomAbs_Torus:
-            ax = ad.Torus().Axis()
-            z = unit(K._np(ax.Direction()))
-            return {"o": K._np(ax.Location()), "z": z, "x": perp(z), "what": "torus axis"}
+        if st == "torus":
+            o, d = K.face_axis(f)
+            z = unit(d)
+            return {"o": o, "z": z, "x": perp(z), "what": "torus axis"}
         # anything else: its centroid, normal at the middle
-        from OCP.BRepLProp import BRepLProp_SLProps
-        u = (ad.FirstUParameter() + ad.LastUParameter()) / 2
-        v = (ad.FirstVParameter() + ad.LastVParameter()) / 2
-        pr = BRepLProp_SLProps(ad, u, v, 1, 1e-7)
-        z = unit(K._np(pr.Normal()))
-        from OCP.TopAbs import TopAbs_REVERSED
-        if f.Orientation() == TopAbs_REVERSED:
-            z = -z
+        z = unit(K.normal_at_middle(f))
         return {"o": np.array(info["c"], float), "z": z, "x": perp(z), "what": "face"}
 
     e = K.edges(shape)[index]
     info = K.edge_info(e)
-    ad = BRepAdaptor_Curve(e)
-    ct = ad.GetType()
-    if ct == GeomAbs_Circle:
+    ct = K.curve_type(e)
+    if ct == "circle":
         o = np.array(info["center"], float)
         z = unit(info["axis"])
         # point Z out of the material: along the outward normal of the flat face the circle sits on
@@ -217,16 +205,13 @@ def connector_frame(shape, kind, index, click=None):
             sign = 1.0 if float((o - centre) @ z) >= 0 else -1.0
         z = sign * z
         return {"o": o, "z": z, "x": perp(z), "what": "circular edge"}
-    if ct == GeomAbs_Line:
+    if ct == "line":
         p0, p1 = np.array(info["p0"], float), np.array(info["p1"], float)
         z = unit(p1 - p0)
         return {"o": (p0 + p1) / 2, "z": z, "x": perp(z), "what": "straight edge"}
-    t = (ad.FirstParameter() + ad.LastParameter()) / 2
-    from OCP.gp import gp_Pnt, gp_Vec
-    p, v = gp_Pnt(), gp_Vec()
-    ad.D1(t, p, v)
-    z = unit(np.array([v.X(), v.Y(), v.Z()]))
-    return {"o": K._np(p), "z": z, "x": perp(z), "what": "edge"}
+    p, v = K.tangent_at_middle(e)
+    z = unit(v)
+    return {"o": p, "z": z, "x": perp(z), "what": "edge"}
 
 
 def frame_to_json(fr):
@@ -502,7 +487,7 @@ class AssemblyDoc:
                 p = Part(inst["id"], inst.get("part_name") or inst["name"], shp,
                          tuple(inst.get("color") or INSTANCE_COLORS[0]), None)
                 self.errors[inst["id"]] = "Linked Part Studio not found — showing the copy saved in this assembly"
-            if old is None or not old.shape.IsSame(p.shape):
+            if old is None or not K.same(old.shape, p.shape):
                 changed.add(inst["id"])
             self.parts[inst["id"]] = p
             inst["part_name"] = p.name

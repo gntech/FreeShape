@@ -22,7 +22,6 @@ KERNEL_DIRS = {"kernel"}
 # Files that still import OCP. api.py hands OCP to plugin authors, so it is a public interface and keeps it.
 OCP_IMPORTS = {
     "api.py",
-    "assembly.py",
     "body_options.py",
     "features.py",
     "frames.py",
@@ -47,7 +46,6 @@ SHAPE_METHODS = {
 
 # How many such calls each file may still make
 SHAPE_METHOD_CALLS = {
-    "assembly.py": 6,
     "body_options.py": 2,
     "features.py": 17,
     "frames.py": 19,
