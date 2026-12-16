@@ -566,6 +566,9 @@ def _vertex_ids(shape) -> list[int]:
 
 
 def vertex_points(shape):
+    if isinstance(shape, (SketchFace, SketchWire, SketchEdge)):
+        ends = [e.points([0.0])[0][0] for e in edges(shape)]
+        return np.array(ends, float).reshape(-1, 3)
     body = shape if isinstance(shape, Body) else getattr(shape, "body", None)
     if body is None:
         return np.zeros((0, 3))
@@ -774,12 +777,60 @@ def default_deflection(shape) -> float:
     return max(float(np.linalg.norm(hi - lo)) * 0.001, 1e-3)
 
 
+def _region_mesh(face: SketchFace, lin_defl):
+    """(verts, normals, tris) of a sketch region: the cap a short extrusion of it leaves on its own plane."""
+    n = np.asarray(face.plane.normal, float)
+    V, N, T, base = [], [], [], 0
+    for prof in face.region.profiles():
+        b = sr.extrude(prof, _plane_frame(face.plane), 1.0, "region")
+        caps = set(b.faces_named("region.start"))
+        for f, pos, _nor, tri in b.display(float(lin_defl)):
+            if f in caps:
+                v = np.frombuffer(pos, np.float32).reshape(-1, 3)
+                t = np.frombuffer(tri, np.uint32).reshape(-1, 3)[:, ::-1]     # the cap faces -n: turn it over
+                V.append(v)
+                N.append(np.tile(n.astype(np.float32), (len(v), 1)))
+                T.append(t + base)
+                base += len(v)
+    if not V:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32)
+    return np.concatenate(V), np.concatenate(N), np.concatenate(T).astype(np.uint32)
+
+
+def _concat_meshes(meshes) -> Mesh:
+    V, N, T, TF, ranges, polys, verts, fedges = [], [], [], [], [], [], [], []
+    base = ntri = nface = nedge = 0
+    for m in meshes:
+        V.append(m.verts), N.append(m.normals), T.append(m.tris + base), TF.append(m.tri_face + nface)
+        ranges += [(a + ntri, b + ntri) for a, b in m.face_ranges]
+        polys += m.edge_polys
+        verts.append(m.vertices)
+        fedges += [[e + nedge for e in fe] for fe in m.face_edges]
+        base += len(m.verts)
+        ntri += len(m.tris)
+        nface += len(m.face_ranges)
+        nedge += len(m.edge_polys)
+    return Mesh(np.concatenate(V), np.concatenate(N), np.concatenate(T).astype(np.uint32),
+                np.concatenate(TF), ranges, polys, np.concatenate(verts).reshape(-1, 3), fedges)
+
+
 @_k
 def tessellate(shape, lin_defl=None, ang_defl=0.2) -> Mesh:
-    body = _body(shape)
-    b = body.b
     if lin_defl is None:
         lin_defl = default_deflection(shape)
+    if isinstance(shape, Group):
+        if not shape.items:
+            return Mesh(np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32),
+                        np.zeros(0, np.int32))
+        return _concat_meshes([tessellate(x, lin_defl, ang_defl) for x in shape.items])
+    if isinstance(shape, SketchFace):
+        v, nrm, t = _region_mesh(shape, lin_defl)
+        es = edges(shape)
+        return Mesh(v, nrm, t, np.zeros(len(t), np.int32), [(0, len(t))],
+                    [discretize_edge(e, lin_defl).astype(np.float32) for e in es],
+                    vertex_points(shape).astype(np.float32), [list(range(len(es)))])
+    body = _body(shape)
+    b = body.b
     per_face = {f: (pos, nor, tri) for f, pos, nor, tri in b.display(float(lin_defl))}
     V, N, T, TF, ranges = [], [], [], [], []
     base = ntri = 0
