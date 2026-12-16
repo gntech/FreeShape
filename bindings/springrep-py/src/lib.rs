@@ -566,6 +566,37 @@ impl Brep {
         py.detach(|| check::check(&self.b)).into_iter().map(|i| i.message).collect()
     }
 
+    /// Where the line through `origin` along `direction` crosses the faces: (t, face), t the signed distance
+    /// along the unit direction (behind the origin too), nearest first.
+    fn ray_hits(&self, py: Python<'_>, origin: &Bound<'_, PyAny>, direction: &Bound<'_, PyAny>) -> PyResult<Vec<(f64, usize)>> {
+        let (o, d) = (v3(origin)?, v3(direction)?);
+        let d = d.unit().ok_or_else(|| PyValueError::new_err("the ray has no direction"))?;
+        let hits = py
+            .detach(|| -> ::springrep::Result<Vec<(f64, usize)>> {
+                let r = ::springrep::rays::Rays::new(&self.b)?;
+                Ok(r.cast(o, d, (-1e12, 1e12))?.into_iter().map(|h| (h.t, h.face.index())).collect())
+            })
+            .map_err(err)?;
+        let mut hits = hits;
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(hits)
+    }
+
+    /// Where a point is: "inside", "on" (the boundary, within the tolerance) or "outside".
+    fn side(&self, py: Python<'_>, p: &Bound<'_, PyAny>) -> PyResult<&'static str> {
+        let p = v3(p)?;
+        let s = py
+            .detach(|| -> ::springrep::Result<::springrep::rays::Side> {
+                Ok(::springrep::rays::Rays::new(&self.b)?.side(p))
+            })
+            .map_err(err)?;
+        Ok(match s {
+            ::springrep::rays::Side::Inside => "inside",
+            ::springrep::rays::Side::On => "on",
+            ::springrep::rays::Side::Outside => "outside",
+        })
+    }
+
     // -------------------------------------------------------------------------------------- moving
     fn transformed(&self, t: &Transform) -> Brep {
         let mut b = self.b.clone();
@@ -714,6 +745,16 @@ fn chamfer_edges(py: Python<'_>, body: &Brep, edges: Vec<usize>, distance: f64, 
     Ok(brep(py.detach(|| blend::chamfer_edges(&body.b, &es, distance, feature)).map_err(err)?))
 }
 
+/// The solid hollowed to a wall `thickness` thick, open through the faces `open` (indices); the wall inside the
+/// solid, or outside it when `outward`. The cavity's faces are named "feature.inner".
+#[pyfunction]
+#[pyo3(signature = (body, open, thickness, feature, outward = false))]
+fn shell(py: Python<'_>, body: &Brep, open: Vec<usize>, thickness: f64, feature: &str, outward: bool) -> PyResult<Brep> {
+    let fs: Vec<FaceId> = open.into_iter().map(|f| body.face(f)).collect::<PyResult<_>>()?;
+    let wall = if outward { ::springrep::edit::Wall::Outward } else { ::springrep::edit::Wall::Inward };
+    Ok(brep(py.detach(|| ::springrep::edit::shell(&body.b, &fs, thickness, wall, feature)).map_err(err)?))
+}
+
 /// The solids of a STEP file, its faces named "feature.<n>".
 #[pyfunction]
 fn read_step(py: Python<'_>, text: &[u8], feature: &str) -> PyResult<Brep> {
@@ -752,6 +793,7 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(union_all, m)?,
         wrap_pyfunction!(fillet_edges, m)?,
         wrap_pyfunction!(chamfer_edges, m)?,
+        wrap_pyfunction!(shell, m)?,
         wrap_pyfunction!(read_step, m)?,
         wrap_pyfunction!(from_bytes, m)?,
     ] {

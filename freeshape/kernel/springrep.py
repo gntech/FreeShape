@@ -29,6 +29,7 @@ import springrep_py as sr
 from .types import (  # noqa: F401  (shared by every backend)
     KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
     MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
+from .common import THREAD_H, angle_about, any_perpendicular, thread_depth, view_axes  # noqa: F401
 
 EDGE_ANGLE = 0.1
 _names = itertools.count(1)
@@ -938,3 +939,225 @@ def smooth_edges(shape, edge_list) -> list:
         n0, n1 = (np.asarray(body.b.face_normal_near(f, tuple(p)), float) for f in fs)
         out.append(float(np.arccos(np.clip(n0 @ n1, -1.0, 1.0))) < 1e-3)
     return out
+
+
+
+# ---------------------------------------------------------------------------------------------------- more of the app's
+def equal(a, b) -> bool:
+    """same(a, b) with the same orientation: springrep's handles carry none of their own, so the same."""
+    return same(a, b)
+
+
+def _newell(points):
+    """(origin, unit normal, x direction) of the plane of a closed polygon, its normal by the right-hand rule."""
+    P = np.asarray(points, float)
+    n = np.zeros(3)
+    for a, b in zip(P, np.roll(P, -1, axis=0)):
+        n += np.cross(a, b)
+    if np.linalg.norm(n) < 1e-12:
+        raise KernelError("The points don't span a flat face")
+    n /= np.linalg.norm(n)
+    x = P[1] - P[0]
+    x -= (x @ n) * n
+    return P[0], n, x / np.linalg.norm(x)
+
+
+@_k
+def polygon_face(points, only_plane=True):
+    """The flat face inside the closed polygon through `points` (in order)."""
+    o, n, x = _newell(points)
+    pl = Plane(o, x, n)
+    uv = [tuple(pl.to_local(q)) for q in points]
+    loop = [("line", uv[i], uv[(i + 1) % len(uv)], f"e{i}") for i in range(len(uv))]
+    return SketchFace(pl, sr.Region([loop]))
+
+
+@_k
+def prism_from_points(points, vec):
+    """A solid: the flat polygon through `points` (in order) swept along `vec`."""
+    v = np.asarray(vec, float)
+    return extrude([polygon_face(points)], v, float(np.linalg.norm(v)))
+
+
+def touches_or_intersects(a, b) -> bool:
+    la, ha = bbox(a)
+    lb, hb = bbox(b)
+    if np.any(ha < lb - 1e-6) or np.any(hb < la - 1e-6):
+        return False
+    try:
+        return len(solids(fuse(a, b))) < len(solids(a)) + len(solids(b))
+    except KernelError:
+        return False
+
+
+@_k
+def interior_point(face) -> np.ndarray:
+    """A point well inside a face."""
+    if isinstance(face, SketchFace):
+        a, c = area_centroid(face)
+        u, v = face.plane.to_local(c)
+        if face.region.contains((u, v)):
+            return np.asarray(c, float)
+        lo, hi = bbox(face)
+        best = None
+        for t in np.linspace(0.05, 0.95, 19):
+            for w in np.linspace(0.05, 0.95, 19):
+                q = lo + (hi - lo) * np.array([t, w, 0.5])
+                uv = face.plane.to_local(q)
+                if face.region.contains(uv):
+                    d = np.linalg.norm(q - c)
+                    if best is None or d < best[0]:
+                        best = (d, face.plane.to_world(*uv))
+        if best is None:
+            raise KernelError("springrep backend: no point found inside this region")
+        return np.asarray(best[1], float)
+    b = face.body.b
+    for f, pos, _nor, tri in b.display(default_deflection(face.body)):
+        if f == face.i:
+            v = np.frombuffer(pos, np.float32).reshape(-1, 3).astype(float)
+            t = v[np.frombuffer(tri, np.uint32).reshape(-1, 3)]
+            area = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+            return t[int(np.argmax(area))].mean(0)
+    lo, hi = bbox(face)
+    return (lo + hi) / 2
+
+
+def surface_type(face) -> str:
+    """plane, cylinder, cone, sphere, torus, bspline, revolution, extrusion or other."""
+    if isinstance(face, SketchFace):
+        return "plane"
+    return _SURFACE_TYPE.get(face.body.b.face_surface(face.i)["kind"], "other")
+
+
+def face_axis(face):
+    """(point, unit direction) of the axis a round face turns about, or None for a face without one."""
+    if isinstance(face, SketchFace):
+        return None
+    s = face.body.b.face_surface(face.i)
+    if s["kind"] in ("cylinder", "cone", "torus"):
+        return np.array(s["origin"], float), np.array(s["z"], float)
+    if s["kind"] == "revolution":
+        raise NotSupported("springrep backend: the axis of a surface of revolution isn't supported yet")
+    return None
+
+
+def outward_normal(face):
+    """The way a flat face looks, out of its solid; None if it isn't flat."""
+    if isinstance(face, SketchFace):
+        return np.asarray(face.plane.normal, float)
+    s = face.body.b.face_surface(face.i)
+    return _outward_normal(face.body, face.i, s) if s["kind"] == "plane" else None
+
+
+@_k
+def ray_hits(shape, origin, direction):
+    """Distances along a ray (origin, direction) at which it crosses the shape's faces, nearest first."""
+    return [t for t, _f in _body(shape).b.ray_hits(tuple(map(float, origin)), tuple(map(float, direction)))]
+
+
+@_k
+def point_in_solid(shape, pt) -> bool:
+    return _body(shape).b.side(tuple(map(float, pt))) == "inside"
+
+
+@_k
+def shell(shape, remove_faces, thickness, outward=False):
+    if thickness <= 0:
+        raise KernelError("Thickness must be positive")
+    body = _body(shape)
+    open_ = []
+    for f in remove_faces:
+        if not (isinstance(f, Sub) and f.kind == "face" and f.body is body):
+            raise KernelError("springrep backend: the faces must be faces of this solid")
+        open_.append(f.i)
+    return Body(sr.shell(body.b, open_, float(thickness), _feature("shell"), outward))
+
+
+# transform handles: 4x4 numpy matrices (p ↦ M·p)
+def translation(v):
+    M = np.eye(4)
+    M[:3, 3] = np.asarray(v, float)
+    return M
+
+
+def rotation(p, d, angle_rad):
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    K_ = np.array([[0, -d[2], d[1]], [d[2], 0, -d[0]], [-d[1], d[0], 0]])
+    R = np.eye(3) + math.sin(angle_rad) * K_ + (1 - math.cos(angle_rad)) * K_ @ K_
+    M = np.eye(4)
+    M[:3, :3] = R
+    M[:3, 3] = np.asarray(p, float) - R @ np.asarray(p, float)
+    return M
+
+
+def mirroring(p, n):
+    """Mirror in the plane through p with normal n."""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    M = np.eye(4)
+    M[:3, :3] = np.eye(3) - 2 * np.outer(n, n)
+    M[:3, 3] = 2 * float(n @ np.asarray(p, float)) * n
+    return M
+
+
+def compose(a, b):
+    """The transform that applies b, then a."""
+    return np.asarray(a, float) @ np.asarray(b, float)
+
+
+def to_world_axes(origin, z, x):
+    """The transform taking the world axes onto the axes at origin with Z along z and X along x."""
+    z = np.asarray(z, float) / np.linalg.norm(z)
+    x = np.asarray(x, float)
+    x = x - (x @ z) * z
+    x /= np.linalg.norm(x)
+    M = np.eye(4)
+    M[:3, :3] = np.column_stack([x, np.cross(z, x), z])
+    M[:3, 3] = np.asarray(origin, float)
+    return M
+
+
+def from_plane_axes(origin, normal, xdir):
+    """The transform taking a plane's axes (origin, X along xdir, Z along normal) onto the world axes."""
+    return np.linalg.inv(to_world_axes(origin, normal, xdir))
+
+
+def from_face_plane_axes(face):
+    """from_plane_axes() for the plane a flat face lies on, in that plane's own axes; None if it isn't flat."""
+    if isinstance(face, SketchFace):
+        pl = face.plane
+        return from_plane_axes(pl.origin, pl.normal, pl.xdir)
+    s = face.body.b.face_surface(face.i)
+    return from_plane_axes(s["origin"], s["z"], s["x"]) if s["kind"] == "plane" else None
+
+
+@_k
+def transformed(shape, trsf):
+    """A copy of the shape moved by a transform handle."""
+    M = np.asarray(trsf, float)
+    if isinstance(shape, SketchFace):
+        if np.linalg.det(M[:3, :3]) < 0:
+            raise NotSupported("springrep backend: mirroring a sketch region isn't supported yet")
+        pl = shape.plane
+        return SketchFace(Plane(M[:3, :3] @ pl.origin + M[:3, 3], M[:3, :3] @ pl.xdir, M[:3, :3] @ pl.normal),
+                          shape.region)
+    if isinstance(shape, Group):
+        return compound([transformed(x, M) for x in shape.items])
+    return Body(_body(shape).b.affine(M[:3, :3].tolist(), tuple(M[:3, 3])))
+
+
+def transform_matrix(shape, M):
+    """A copy of the shape moved by a 4x4 rigid transform (numpy)."""
+    return transformed(shape, M)
+
+
+def located(shape, M):
+    """The shape placed by a 4x4 rigid transform."""
+    M = np.asarray(M, float)
+    return shape if np.allclose(M, np.eye(4), atol=1e-12) else transformed(shape, M)
+
+
+def transform(shape, translate_v=(0, 0, 0), axis_p=(0, 0, 0), axis_d=(0, 0, 1), angle_deg=0.0):
+    M = translation(translate_v)
+    if abs(angle_deg) > 1e-12:
+        M = compose(M, rotation(axis_p, axis_d, math.radians(angle_deg)))
+    return transformed(shape, M)
