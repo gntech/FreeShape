@@ -196,6 +196,17 @@ def topology_indices(shape):
     return vertices, face_wires, edge_verts
 
 
+def outer_wire(face):
+    """The outer boundary of a face."""
+    from OCP.BRepTools import BRepTools
+    return BRepTools.OuterWire_s(face)
+
+
+def as_wire(shape):
+    """A wire passed around as a general shape, as a wire again."""
+    return _as_wire(shape)
+
+
 def has_faces(shape) -> bool:
     return TopExp_Explorer(shape, TopAbs_FACE).More()
 
@@ -415,6 +426,12 @@ def tangent_at_vertex(edge, vertex) -> np.ndarray:
     p, v = gp_Pnt(), gp_Vec()
     ad.D1(BRep_Tool.Parameter_s(vertex, edge), p, v)
     return np.array([v.X(), v.Y(), v.Z()])
+
+
+def edge_midpoint(edge) -> np.ndarray:
+    """The point at the middle of an edge's parameter range."""
+    ad = BRepAdaptor_Curve(edge)
+    return _np(ad.Value((ad.FirstParameter() + ad.LastParameter()) / 2))
 
 
 def sphere_centre(face) -> np.ndarray:
@@ -1097,17 +1114,12 @@ def _is_letter_hole(region, glyphs) -> bool:
         if BRepClass_FaceClassifier(g, p, 1e-7).State() in (TopAbs_IN, TopAbs_ON):
             return False                                     # part of a letter
         try:
-            outer = BRepBuilderAPI_MakeFace(BRepTools_OuterWire(g)).Face()
+            outer = BRepBuilderAPI_MakeFace(outer_wire(g)).Face()
         except Exception:
             continue
         if BRepClass_FaceClassifier(outer, p, 1e-7).State() == TopAbs_IN:
             return True                                      # inside the letter's outline, not the letter
     return False
-
-
-def BRepTools_OuterWire(face):
-    from OCP.BRepTools import BRepTools
-    return BRepTools.OuterWire_s(face)
 
 
 def _vertices_np(shape):
@@ -1117,6 +1129,22 @@ def _vertices_np(shape):
 
 
 # --------------------------------------------------------------------------- solid features
+
+def vertex_at(p):
+    """A vertex at point p."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    return BRepBuilderAPI_MakeVertex(_pnt(p)).Vertex()
+
+
+def face_from_wire(wire):
+    """The flat face a closed planar wire bounds."""
+    return BRepBuilderAPI_MakeFace(_as_wire(wire), True).Face()
+
+
+def prism(shape, vec):
+    """A shape swept straight along vector vec: a face makes a solid, a wire a sheet, an edge a face."""
+    return BRepPrimAPI_MakePrism(shape, _vec(vec)).Shape()
+
 
 def box(dx, dy, dz):
     """A dx × dy × dz box with one corner at the origin."""
