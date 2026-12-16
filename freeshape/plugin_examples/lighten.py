@@ -19,40 +19,19 @@ def _plane_of(face):
 def _offset_face(face, dist):
     """The face grown (dist > 0) or shrunk (dist < 0) by dist — holes shrink or grow the other way. A list of
     faces (shrinking can split it); [] when nothing is left."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
-    from OCP.GeomAbs import GeomAbs_Arc
-    from OCP.TopAbs import TopAbs_WIRE
-    from OCP.TopExp import TopExp_Explorer
     from freeshape import kernel as K
     if abs(dist) < 1e-9:
         return [face]
-    mo = BRepOffsetAPI_MakeOffset(face, GeomAbs_Arc)
     try:
-        mo.Perform(float(dist))
+        wires = K.offset_outline(face, dist, "arc")
     except Exception:
         return []
-    if not mo.IsDone():
-        return []
-    wires = []
-    ex = TopExp_Explorer(mo.Shape(), TopAbs_WIRE)
-    while ex.More():
-        wires.append(K._as_wire(ex.Current()))
-        ex.Next()
-    faces = []
-    for w in wires:
-        mf = BRepBuilderAPI_MakeFace(w, True)
-        if mf.IsDone():
-            faces.append(mf.Face())
-    return faces
+    return K.faces_from_wires(wires)
 
 
 def _area(shape):
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    g = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, g)
-    return abs(g.Mass())
+    from freeshape import kernel as K
+    return abs(K.area_centroid(shape)[0])
 
 
 def _faces(shape):
@@ -62,14 +41,14 @@ def _faces(shape):
 
 def allowed_region(face, margin):
     """Where pockets may go: the face shrunk by the margin from its outside edge and from every hole."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from freeshape import kernel as K
     pieces = _offset_face(face, -margin)
     if not pieces:
         return None
     pieces.sort(key=_area, reverse=True)
     region = pieces[0]                                  # the outside boundary, shrunk
     for hole in pieces[1:]:                             # the holes, grown
-        region = BRepAlgoAPI_Cut(region, hole).Shape()
+        region = K.plain_cut(region, hole)
     return region
 
 
@@ -126,8 +105,8 @@ def cells(kind, size, rib, centre, extent):
 
 def pocket_faces(face, kind, size, rib, margin, radius, min_frac=0.25):
     """The flat pocket shapes on the face: pattern cells clipped to the allowed region, corners rounded."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
     from freeshape import api as fs
+    from freeshape import kernel as K
     pl = _plane_of(face)
     region = allowed_region(face, margin)
     if region is None:
@@ -146,7 +125,7 @@ def pocket_faces(face, kind, size, rib, margin, radius, min_frac=0.25):
         f = fs.circle(c[2], (c[0], c[1]), on=pl) if isinstance(c, tuple) else fs.polygon(c, on=pl)
         if full is None:
             full = _area(f)
-        piece = BRepAlgoAPI_Common(f, region).Shape()
+        piece = K.plain_common(f, region)
         for pf in _faces(piece):
             a = _area(pf)
             if a < full * min_frac:
@@ -184,7 +163,7 @@ def register(api):
         for face in faces:
             owner = None
             for part in ctx.parts():
-                if any(face.IsSame(pf) for pf in fs.faces(part.shape)):
+                if any(K.same(face, pf) for pf in fs.faces(part.shape)):
                     owner = part
                     break
             if owner is None:
