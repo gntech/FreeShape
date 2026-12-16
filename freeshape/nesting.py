@@ -76,36 +76,10 @@ def part_from_flat(fp, name, kerf=0.0) -> NestPart:
 
 
 def _grow_face(face, d):
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
-    from OCP.GeomAbs import GeomAbs_Arc
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    mk = BRepOffsetAPI_MakeOffset(face, GeomAbs_Arc)
-    mk.Perform(float(d))
-    if not mk.IsDone():
+    grown = K.offset_face(face, d)
+    if grown is None:
         raise K.KernelError("Couldn't apply the kerf to this outline")
-    wires = [w for w in _wires(mk.Shape())]
-    if not wires:
-        raise K.KernelError("Couldn't apply the kerf to this outline")
-    # the outer wire is the one with the biggest box; the rest are holes
-    def box_size(w):
-        lo, hi = K.bbox(w)
-        return float(np.linalg.norm(hi - lo))
-    wires.sort(key=lambda w: -box_size(w))
-    mf = BRepBuilderAPI_MakeFace(wires[0], True)
-    for w in wires[1:]:
-        mf.Add(w)
-    return mf.Face() if mf.IsDone() else face
-
-
-def _wires(shape):
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopAbs import TopAbs_WIRE
-    out = []
-    exp = TopExp_Explorer(shape, TopAbs_WIRE)
-    while exp.More():
-        out.append(K._as_wire(exp.Current()))
-        exp.Next()
-    return out
+    return grown
 
 
 def part_points(p: NestPart) -> np.ndarray:
