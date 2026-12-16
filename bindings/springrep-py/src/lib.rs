@@ -1,0 +1,749 @@
+//! Python bindings for springrep: solids built, combined, blended, measured, meshed and exchanged.
+//!
+//! The Python API follows the Rust one closely. A `Brep` is immutable from Python: every operation
+//! returns a new one, and faces, edges and vertices are named by their index in the arena (as
+//! `face_ids()` etc. list them). Points and vectors are taken as any sequence of three numbers and
+//! returned as tuples. Long operations release the GIL.
+
+use std::collections::BTreeSet;
+
+use pyo3::create_exception;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+
+use ::springrep::geom::Curve;
+use ::springrep::geom::Surface;
+use ::springrep::math::{Frame as SFrame, Transform as STransform, Vec2, Vec3};
+use ::springrep::mesh::{MeshOptions, display};
+use ::springrep::profile::region::{Geom, Loop as RLoop, Op, Region as SRegion, Seg};
+use ::springrep::profile::{NamedSegment, Profile as SProfile, ProfileLoop, Segment};
+use ::springrep::topo::{Brep as SBrep, EdgeId, FaceId, SolidId, VertexId};
+use ::springrep::{blend, boolean, check, codec, measure, primitive, step, sweep};
+
+create_exception!(springrep, SpringrepError, PyValueError, "A springrep operation failed.");
+
+fn err(e: ::springrep::Error) -> PyErr {
+    SpringrepError::new_err(e.to_string())
+}
+
+fn v3(o: &Bound<'_, PyAny>) -> PyResult<Vec3> {
+    let v: Vec<f64> = o.extract()?;
+    if v.len() != 3 {
+        return Err(PyValueError::new_err("expected three numbers"));
+    }
+    Ok(Vec3::new(v[0], v[1], v[2]))
+}
+
+fn v2(o: &Bound<'_, PyAny>) -> PyResult<Vec2> {
+    let v: Vec<f64> = o.extract()?;
+    if v.len() != 2 {
+        return Err(PyValueError::new_err("expected two numbers"));
+    }
+    Ok(Vec2::new(v[0], v[1]))
+}
+
+fn t3(v: Vec3) -> (f64, f64, f64) {
+    (v.x, v.y, v.z)
+}
+
+fn t2(v: Vec2) -> (f64, f64) {
+    (v.x, v.y)
+}
+
+// ------------------------------------------------------------------------------------------------ Frame
+
+/// A right-handed frame: an origin and three unit axes.
+#[pyclass(frozen, module = "springrep")]
+#[derive(Clone)]
+struct Frame {
+    f: SFrame,
+}
+
+#[pymethods]
+impl Frame {
+    /// The frame at `origin` with `z` as its normal and `x` taken from `x_hint` square to it.
+    #[new]
+    fn new(origin: &Bound<'_, PyAny>, z: &Bound<'_, PyAny>, x_hint: &Bound<'_, PyAny>) -> PyResult<Frame> {
+        Ok(Frame { f: SFrame::new(v3(origin)?, v3(z)?, v3(x_hint)?).map_err(err)? })
+    }
+
+    #[staticmethod]
+    fn world() -> Frame {
+        Frame { f: SFrame::WORLD }
+    }
+
+    #[getter]
+    fn origin(&self) -> (f64, f64, f64) {
+        t3(self.f.origin)
+    }
+    #[getter]
+    fn x(&self) -> (f64, f64, f64) {
+        t3(self.f.x)
+    }
+    #[getter]
+    fn y(&self) -> (f64, f64, f64) {
+        t3(self.f.y)
+    }
+    #[getter]
+    fn z(&self) -> (f64, f64, f64) {
+        t3(self.f.z)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Frame(origin={:?}, z={:?}, x={:?})", t3(self.f.origin), t3(self.f.z), t3(self.f.x))
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ Transform
+
+/// A rigid motion.
+#[pyclass(frozen, module = "springrep")]
+#[derive(Clone)]
+struct Transform {
+    t: STransform,
+}
+
+#[pymethods]
+impl Transform {
+    #[staticmethod]
+    fn translation(d: &Bound<'_, PyAny>) -> PyResult<Transform> {
+        Ok(Transform { t: STransform::translation(v3(d)?) })
+    }
+
+    /// A turn by `angle` radians about the axis through `origin` along `axis` (right-hand rule).
+    #[staticmethod]
+    fn rotation(origin: &Bound<'_, PyAny>, axis: &Bound<'_, PyAny>, angle: f64) -> PyResult<Transform> {
+        Ok(Transform { t: STransform::rotation(v3(origin)?, v3(axis)?, angle) })
+    }
+
+    /// `self` followed by `next`.
+    fn then(&self, next: &Transform) -> Transform {
+        Transform { t: self.t.then(&next.t) }
+    }
+
+    fn inverse(&self) -> Transform {
+        Transform { t: self.t.inverse() }
+    }
+
+    fn point(&self, p: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64)> {
+        Ok(t3(self.t.point(v3(p)?)))
+    }
+
+    fn vector(&self, v: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64)> {
+        Ok(t3(self.t.vector(v3(v)?)))
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ profiles
+
+/// A segment given from Python: ("line", a, b[, name]), ("arc", centre, radius, start, sweep[, name])
+/// (radians, counter-clockwise when sweep > 0) or ("circle", centre, radius[, name]).
+fn segment(o: &Bound<'_, PyAny>, i: usize) -> PyResult<NamedSegment> {
+    let t = o.cast::<PyTuple>()?;
+    let kind: String = t.get_item(0)?.extract()?;
+    let name_at = |k: usize| -> PyResult<String> {
+        if t.len() > k { t.get_item(k)?.extract() } else { Ok(format!("s{i}")) }
+    };
+    match kind.as_str() {
+        "line" => Ok(NamedSegment::line(v2(&t.get_item(1)?)?, v2(&t.get_item(2)?)?, &name_at(3)?)),
+        "arc" => Ok(NamedSegment::arc(
+            v2(&t.get_item(1)?)?,
+            t.get_item(2)?.extract()?,
+            t.get_item(3)?.extract()?,
+            t.get_item(4)?.extract()?,
+            &name_at(5)?,
+        )),
+        "circle" => {
+            let c = v2(&t.get_item(1)?)?;
+            let r: f64 = t.get_item(2)?.extract()?;
+            Ok(NamedSegment::new(Segment::Circle { center: c, radius: r, ccw: true }, name_at(3)?))
+        }
+        _ => Err(PyValueError::new_err(format!("unknown segment kind {kind:?}"))),
+    }
+}
+
+fn seg_tuple<'py>(py: Python<'py>, g: &Geom, names: &BTreeSet<String>) -> PyResult<Bound<'py, PyTuple>> {
+    let names: Vec<String> = names.iter().cloned().collect();
+    match g {
+        Geom::Line { a, b } => ("line", t2(*a), t2(*b), names).into_pyobject(py),
+        Geom::Arc { c, r, a0, sweep } => ("arc", t2(*c), *r, *a0, *sweep, names).into_pyobject(py),
+    }
+}
+
+/// A planar profile in sketch coordinates: an outline and holes, each a closed loop of segments.
+#[pyclass(frozen, module = "springrep")]
+#[derive(Clone)]
+struct Profile {
+    p: SProfile,
+}
+
+#[pymethods]
+impl Profile {
+    /// loops: the outline first, then any holes; each a list of segment tuples running end to end.
+    #[new]
+    fn new(loops: &Bound<'_, PyList>) -> PyResult<Profile> {
+        let mut ls = Vec::new();
+        let mut n = 0;
+        for l in loops.iter() {
+            let mut segs = Vec::new();
+            for s in l.cast::<PyList>()?.iter() {
+                segs.push(segment(&s, n)?);
+                n += 1;
+            }
+            ls.push(segs);
+        }
+        let mut it = ls.into_iter();
+        let outer = it.next().ok_or_else(|| PyValueError::new_err("a profile needs an outline"))?;
+        let p = SProfile::outline(outer).with_holes(it.map(|segs| ProfileLoop { segments: segs }));
+        Ok(Profile { p })
+    }
+
+    #[staticmethod]
+    fn rect(center: &Bound<'_, PyAny>, width: f64, height: f64) -> PyResult<Profile> {
+        Ok(Profile { p: SProfile::rect(v2(center)?, width, height) })
+    }
+
+    #[staticmethod]
+    fn circle(center: &Bound<'_, PyAny>, diameter: f64) -> PyResult<Profile> {
+        Ok(Profile { p: SProfile::circle(v2(center)?, diameter) })
+    }
+}
+
+/// A planar region of lines and arcs, which regions combine with: union, difference, intersection.
+#[pyclass(frozen, module = "springrep")]
+#[derive(Clone)]
+struct Region {
+    r: SRegion,
+}
+
+fn region_geom(s: &NamedSegment) -> PyResult<Seg> {
+    let names: BTreeSet<String> = [s.label()].into_iter().collect();
+    let geom = match &s.segment {
+        Segment::Line { a, b } => Geom::Line { a: *a, b: *b },
+        Segment::Arc { center, radius, start, sweep } => Geom::Arc { c: *center, r: *radius, a0: *start, sweep: *sweep },
+        Segment::Circle { center, radius, ccw } => Geom::Arc {
+            c: *center,
+            r: *radius,
+            a0: 0.0,
+            sweep: if *ccw { std::f64::consts::TAU } else { -std::f64::consts::TAU },
+        },
+        _ => return Err(PyValueError::new_err("a region takes lines, arcs and circles")),
+    };
+    Ok(Seg { geom, names })
+}
+
+#[pymethods]
+impl Region {
+    /// loops: lists of segment tuples, each closed; outlines counter-clockwise, holes clockwise (or
+    /// any way round with `oriented=False`, which turns each loop to fit its nesting).
+    #[new]
+    #[pyo3(signature = (loops, oriented = false))]
+    fn new(loops: &Bound<'_, PyList>, oriented: bool) -> PyResult<Region> {
+        let mut out = SRegion::default();
+        let mut n = 0;
+        for l in loops.iter() {
+            let mut segs = Vec::new();
+            for s in l.cast::<PyList>()?.iter() {
+                segs.push(region_geom(&segment(&s, n)?)?);
+                n += 1;
+            }
+            out.loops.push(RLoop { segs });
+        }
+        if !oriented {
+            // each loop counter-clockwise on its own, then combined: holes come from the nesting
+            let mut acc = SRegion::default();
+            for l in out.loops {
+                let one = SRegion { loops: vec![l] }.outline_ccw();
+                acc = if acc.loops.is_empty() { one } else { acc.combine(&one, Op::Add).map_err(err)? };
+            }
+            out = acc;
+        }
+        Ok(Region { r: out })
+    }
+
+    /// op: "add", "cut" or "intersect".
+    fn combine(&self, py: Python<'_>, other: &Region, op: &str) -> PyResult<Region> {
+        let op = match op {
+            "add" => Op::Add,
+            "cut" => Op::Cut,
+            "intersect" => Op::Intersect,
+            _ => return Err(PyValueError::new_err("op is add, cut or intersect")),
+        };
+        let (a, b) = (self.r.clone(), other.r.clone());
+        let r = py.detach(move || a.combine(&b, op)).map_err(err)?;
+        Ok(Region { r })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.r.loops.is_empty()
+    }
+
+    fn contains(&self, p: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(self.r.contains(v2(p)?))
+    }
+
+    /// The connected pieces, each an outline with the holes inside it.
+    fn pieces(&self) -> Vec<Region> {
+        self.r
+            .faces()
+            .into_iter()
+            .map(|(outer, holes)| Region { r: SRegion { loops: std::iter::once(outer).chain(holes).collect() } })
+            .collect()
+    }
+
+    /// The loops as lists of ("line", a, b, names) and ("arc", centre, radius, start, sweep, names).
+    fn loops<'py>(&self, py: Python<'py>) -> PyResult<Vec<Vec<Bound<'py, PyTuple>>>> {
+        self.r
+            .loops
+            .iter()
+            .map(|l| l.segs.iter().map(|s| seg_tuple(py, &s.geom, &s.names)).collect())
+            .collect()
+    }
+
+    /// The profiles a sweep takes, one per piece.
+    fn profiles(&self) -> PyResult<Vec<Profile>> {
+        Ok(self.r.profiles().map_err(err)?.into_iter().map(|p| Profile { p }).collect())
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ Brep
+
+/// Solids: exact geometry under topology. Immutable; operations return new ones.
+#[pyclass(frozen, module = "springrep")]
+struct Brep {
+    b: SBrep,
+}
+
+fn brep(b: SBrep) -> Brep {
+    Brep { b }
+}
+
+fn frame_dict<'py>(d: &Bound<'py, PyDict>, f: &SFrame) -> PyResult<()> {
+    d.set_item("origin", t3(f.origin))?;
+    d.set_item("x", t3(f.x))?;
+    d.set_item("y", t3(f.y))?;
+    d.set_item("z", t3(f.z))?;
+    Ok(())
+}
+
+impl Brep {
+    fn face(&self, f: usize) -> PyResult<FaceId> {
+        self.b.face_ids().nth(f).ok_or_else(|| PyValueError::new_err("no such face"))
+    }
+    fn edge(&self, e: usize) -> PyResult<EdgeId> {
+        self.b.edge_ids().nth(e).ok_or_else(|| PyValueError::new_err("no such edge"))
+    }
+}
+
+#[pymethods]
+impl Brep {
+    fn face_ids(&self) -> Vec<usize> {
+        self.b.face_ids().map(|f| f.index()).collect()
+    }
+    fn edge_ids(&self) -> Vec<usize> {
+        self.b.edge_ids().map(|e| e.index()).collect()
+    }
+    fn vertex_ids(&self) -> Vec<usize> {
+        self.b.vertex_ids().map(|v| v.index()).collect()
+    }
+    fn solid_ids(&self) -> Vec<usize> {
+        self.b.solid_ids().map(|s| s.index()).collect()
+    }
+    fn solid_faces(&self, s: usize) -> PyResult<Vec<usize>> {
+        let id: SolidId = self.b.solid_ids().nth(s).ok_or_else(|| PyValueError::new_err("no such solid"))?;
+        Ok(self.b.solid_faces(id).into_iter().map(|f| f.index()).collect())
+    }
+    fn face_count(&self) -> usize {
+        self.b.face_count()
+    }
+
+    // -------------------------------------------------------------------------------------- faces
+    /// The face's surface: {"kind", ...} with the frame and sizes of an analytic one.
+    fn face_surface<'py>(&self, py: Python<'py>, f: usize) -> PyResult<Bound<'py, PyDict>> {
+        let face = self.b.face(self.face(f)?);
+        let d = PyDict::new(py);
+        match &face.surface {
+            Surface::Plane(p) => {
+                d.set_item("kind", "plane")?;
+                frame_dict(&d, &p.frame)?;
+            }
+            Surface::Cylinder(c) => {
+                d.set_item("kind", "cylinder")?;
+                frame_dict(&d, &c.frame)?;
+                d.set_item("radius", c.radius)?;
+            }
+            Surface::Cone(c) => {
+                d.set_item("kind", "cone")?;
+                frame_dict(&d, &c.frame)?;
+                d.set_item("radius", c.radius)?;
+                d.set_item("half_angle", c.half_angle)?;
+            }
+            Surface::Sphere(s) => {
+                d.set_item("kind", "sphere")?;
+                frame_dict(&d, &s.frame)?;
+                d.set_item("radius", s.radius)?;
+            }
+            Surface::Torus(t) => {
+                d.set_item("kind", "torus")?;
+                frame_dict(&d, &t.frame)?;
+                d.set_item("major", t.major)?;
+                d.set_item("minor", t.minor)?;
+            }
+            Surface::Extrusion(_) => d.set_item("kind", "extrusion")?,
+            Surface::Revolution(_) => d.set_item("kind", "revolution")?,
+            Surface::Ruled(_) => d.set_item("kind", "ruled")?,
+            Surface::Nurbs(_) => d.set_item("kind", "nurbs")?,
+            #[allow(unreachable_patterns)]
+            _ => d.set_item("kind", "other")?,
+        }
+        Ok(d)
+    }
+
+    /// Whether the face's outward normal is against its surface's natural normal.
+    fn face_reversed(&self, f: usize) -> PyResult<bool> {
+        Ok(self.b.face(self.face(f)?).reversed)
+    }
+
+    /// The names the face carries, "feature.face", from the operations that made it.
+    fn face_names(&self, f: usize) -> PyResult<Vec<String>> {
+        Ok(self.b.face(self.face(f)?).names.iter().map(|n| n.to_string()).collect())
+    }
+
+    /// The faces that carry `name` ("feature.face").
+    fn faces_named(&self, name: &str) -> Vec<usize> {
+        ::springrep::pick::faces_named(&self.b, name).into_iter().map(|f| f.index()).collect()
+    }
+
+    /// The face's loops (outer first), each a list of (edge, reversed).
+    fn face_loops(&self, f: usize) -> PyResult<Vec<Vec<(usize, bool)>>> {
+        let face = self.b.face(self.face(f)?);
+        Ok(face
+            .loops
+            .iter()
+            .map(|l| {
+                self.b
+                    .lp(*l)
+                    .coedges
+                    .iter()
+                    .map(|c| {
+                        let co = self.b.coedge(*c);
+                        (co.edge.index(), co.reversed)
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    fn face_area(&self, f: usize) -> PyResult<f64> {
+        Ok(measure::face_area(&self.b, self.face(f)?))
+    }
+
+    fn face_centroid(&self, f: usize) -> PyResult<(f64, f64, f64)> {
+        Ok(t3(measure::face_centroid(&self.b, self.face(f)?)))
+    }
+
+    /// The outward unit normal at the surface point nearest p.
+    fn face_normal_near(&self, f: usize, p: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64)> {
+        let face = self.b.face(self.face(f)?);
+        let uv = face.surface.project(v3(p)?);
+        let n = face.surface.normal(uv.x, uv.y);
+        Ok(t3(if face.reversed { n * -1.0 } else { n }))
+    }
+
+    // -------------------------------------------------------------------------------------- edges
+    /// The edge's curve: {"kind", ...}, or {"kind": "degenerate"} for a pole.
+    fn edge_curve<'py>(&self, py: Python<'py>, e: usize) -> PyResult<Bound<'py, PyDict>> {
+        let edge = self.b.edge(self.edge(e)?);
+        let d = PyDict::new(py);
+        match &edge.curve {
+            None => d.set_item("kind", "degenerate")?,
+            Some(Curve::Line(l)) => {
+                d.set_item("kind", "line")?;
+                d.set_item("origin", t3(l.origin))?;
+                d.set_item("dir", t3(l.dir))?;
+            }
+            Some(Curve::Circle(c)) => {
+                d.set_item("kind", "circle")?;
+                frame_dict(&d, &c.frame)?;
+                d.set_item("radius", c.radius)?;
+            }
+            Some(Curve::Ellipse(c)) => {
+                d.set_item("kind", "ellipse")?;
+                frame_dict(&d, &c.frame)?;
+                d.set_item("major", c.major)?;
+                d.set_item("minor", c.minor)?;
+            }
+            Some(Curve::BSpline(_)) => d.set_item("kind", "bspline")?,
+            Some(Curve::Nurbs(_)) => d.set_item("kind", "nurbs")?,
+            Some(Curve::Intersection(_)) => d.set_item("kind", "intersection")?,
+            #[allow(unreachable_patterns)]
+            Some(_) => d.set_item("kind", "other")?,
+        }
+        d.set_item("range", edge.range)?;
+        Ok(d)
+    }
+
+    /// (start vertex, end vertex).
+    fn edge_vertices(&self, e: usize) -> PyResult<(usize, usize)> {
+        let edge = self.b.edge(self.edge(e)?);
+        Ok((edge.start.index(), edge.end.index()))
+    }
+
+    /// The faces the edge bounds (a seam's face twice).
+    fn edge_faces(&self, e: usize) -> PyResult<Vec<usize>> {
+        let id = self.edge(e)?;
+        Ok(self.b.edge_uses(id).iter().map(|c| self.b.coedge_face(*c).index()).collect())
+    }
+
+    fn edge_length(&self, e: usize) -> PyResult<f64> {
+        Ok(measure::edge_length(&self.b, self.edge(e)?))
+    }
+
+    /// The point at parameter t.
+    fn edge_eval(&self, e: usize, t: f64) -> PyResult<(f64, f64, f64)> {
+        let edge = self.b.edge(self.edge(e)?);
+        match &edge.curve {
+            Some(c) => Ok(t3(c.eval(t))),
+            None => Ok(t3(self.b.vertex(edge.start).point)),
+        }
+    }
+
+    /// Points along the edge, start to end, within `linear` of it and turning at most `angular`
+    /// radians from one to the next.
+    #[pyo3(signature = (e, linear, angular = 0.5))]
+    fn edge_points(&self, e: usize, linear: f64, angular: f64) -> PyResult<Vec<(f64, f64, f64)>> {
+        let edge = self.b.edge(self.edge(e)?);
+        match &edge.curve {
+            None => Ok(vec![t3(self.b.vertex(edge.start).point)]),
+            Some(c) => {
+                let ts = ::springrep::mesh::edge_params(c, edge.range.0, edge.range.1, &MeshOptions::new(linear, angular));
+                Ok(ts.into_iter().map(|t| t3(c.eval(t))).collect())
+            }
+        }
+    }
+
+    fn vertex_point(&self, v: usize) -> PyResult<(f64, f64, f64)> {
+        let id: VertexId = self.b.vertex_ids().nth(v).ok_or_else(|| PyValueError::new_err("no such vertex"))?;
+        Ok(t3(self.b.vertex(id).point))
+    }
+
+    // -------------------------------------------------------------------------------------- measuring
+    fn volume(&self, py: Python<'_>) -> f64 {
+        py.detach(|| measure::volume(&self.b))
+    }
+
+    fn area(&self, py: Python<'_>) -> f64 {
+        py.detach(|| measure::area(&self.b))
+    }
+
+    /// (volume, centre of mass, inertia tensor about it).
+    fn mass_properties(&self, py: Python<'_>) -> (f64, (f64, f64, f64), [[f64; 3]; 3]) {
+        let m = py.detach(|| measure::mass_properties(&self.b));
+        (m.volume, t3(m.centre), m.inertia)
+    }
+
+    /// (lowest corner, highest corner): the tight box.
+    fn bbox(&self, py: Python<'_>) -> ((f64, f64, f64), (f64, f64, f64)) {
+        let b = py.detach(|| measure::bbox(&self.b));
+        (t3(b.min), t3(b.max))
+    }
+
+    /// The checker's issues: none for a valid solid.
+    fn check(&self, py: Python<'_>) -> Vec<String> {
+        py.detach(|| check::check(&self.b)).into_iter().map(|i| i.message).collect()
+    }
+
+    // -------------------------------------------------------------------------------------- moving
+    fn transformed(&self, t: &Transform) -> Brep {
+        let mut b = self.b.clone();
+        b.transform(&t.t);
+        brep(b)
+    }
+
+    /// The image under the affine map p ↦ m·p + t (a mirror, a scale, a shear).
+    fn affine(&self, py: Python<'_>, m: [[f64; 3]; 3], t: &Bound<'_, PyAny>) -> PyResult<Brep> {
+        let a = ::springrep::edit::Affine { m, t: v3(t)? };
+        Ok(brep(py.detach(|| ::springrep::edit::affine(&self.b, &a)).map_err(err)?))
+    }
+
+    /// This and `other` in one arena, side by side and not combined.
+    fn with(&self, other: &Brep) -> Brep {
+        let mut b = self.b.clone();
+        b.append(&other.b);
+        brep(b)
+    }
+
+    // -------------------------------------------------------------------------------------- drawing
+    /// What a viewer draws: per face (face index, positions f32 bytes, normals f32 bytes, triangles
+    /// u32 bytes), the faces within `linear` of the surface.
+    #[pyo3(signature = (linear, edge_linear = None))]
+    fn display<'py>(
+        &self,
+        py: Python<'py>,
+        linear: f64,
+        edge_linear: Option<f64>,
+    ) -> PyResult<Vec<(usize, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>)>> {
+        let d = py
+            .detach(|| display::display_within(&self.b, linear, edge_linear.unwrap_or(linear)))
+            .map_err(err)?;
+        let mut out = Vec::with_capacity(d.faces.len());
+        for (face, id) in d.faces.iter().zip(d.ids.iter()) {
+            let pos: Vec<u8> = face.positions.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+            let nor: Vec<u8> = face.normals.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+            let tri: Vec<u8> = face.triangles.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+            out.push((id.index(), PyBytes::new(py, &pos), PyBytes::new(py, &nor), PyBytes::new(py, &tri)));
+        }
+        Ok(out)
+    }
+
+    // -------------------------------------------------------------------------------------- exchange
+    /// STEP AP214 text.
+    fn to_step(&self, py: Python<'_>, name: &str) -> PyResult<String> {
+        py.detach(|| step::write(&self.b, name)).map_err(err)
+    }
+
+    /// springrep's own binary encoding (from_bytes reads it back).
+    fn to_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &codec::to_bytes(std::slice::from_ref(&self.b)))
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Brep({} solids, {} faces, {} edges)",
+            self.b.solid_ids().count(),
+            self.b.face_count(),
+            self.b.edge_ids().count()
+        )
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ functions
+
+#[pyfunction]
+fn block(py: Python<'_>, frame: &Frame, size: &Bound<'_, PyAny>, feature: &str) -> PyResult<Brep> {
+    let s = v3(size)?;
+    Ok(brep(py.detach(|| primitive::block(&frame.f, s, feature)).map_err(err)?))
+}
+
+#[pyfunction]
+fn cylinder(py: Python<'_>, frame: &Frame, radius: f64, height: f64, feature: &str) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| primitive::cylinder(&frame.f, radius, height, feature)).map_err(err)?))
+}
+
+#[pyfunction]
+fn sphere(py: Python<'_>, frame: &Frame, radius: f64, feature: &str) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| primitive::sphere(&frame.f, radius, feature)).map_err(err)?))
+}
+
+#[pyfunction]
+fn cone(py: Python<'_>, frame: &Frame, bottom: f64, top: f64, height: f64, feature: &str) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| primitive::cone(&frame.f, bottom, top, height, feature)).map_err(err)?))
+}
+
+#[pyfunction]
+fn torus(py: Python<'_>, frame: &Frame, major: f64, minor: f64, feature: &str) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| primitive::torus(&frame.f, major, minor, feature)).map_err(err)?))
+}
+
+/// The profile, placed in `frame`, swept along the frame's z by `distance`.
+#[pyfunction]
+fn extrude(py: Python<'_>, profile: &Profile, frame: &Frame, distance: f64, feature: &str) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| sweep::extrude(&profile.p, &frame.f, distance, feature)).map_err(err)?))
+}
+
+/// The profile, placed in `frame`, turned by `angle` radians about the axis through `origin` along `axis`.
+#[pyfunction]
+fn revolve(
+    py: Python<'_>,
+    profile: &Profile,
+    frame: &Frame,
+    origin: &Bound<'_, PyAny>,
+    axis: &Bound<'_, PyAny>,
+    angle: f64,
+    feature: &str,
+) -> PyResult<Brep> {
+    let (o, a) = (v3(origin)?, v3(axis)?);
+    Ok(brep(py.detach(|| sweep::revolve(&profile.p, &frame.f, o, a, angle, feature)).map_err(err)?))
+}
+
+#[pyfunction]
+fn union(py: Python<'_>, a: &Brep, b: &Brep) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| boolean::union(&a.b, &b.b)).map_err(err)?))
+}
+
+#[pyfunction]
+fn difference(py: Python<'_>, a: &Brep, b: &Brep) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| boolean::difference(&a.b, &b.b)).map_err(err)?))
+}
+
+#[pyfunction]
+fn intersection(py: Python<'_>, a: &Brep, b: &Brep) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| boolean::intersection(&a.b, &b.b)).map_err(err)?))
+}
+
+#[pyfunction]
+fn union_all(py: Python<'_>, parts: Vec<PyRef<'_, Brep>>) -> PyResult<Brep> {
+    let refs: Vec<&SBrep> = parts.iter().map(|p| &p.b).collect();
+    Ok(brep(py.detach(|| boolean::union_all(&refs)).map_err(err)?))
+}
+
+/// The edges (indices) rounded to `radius`; the new faces are named "feature.round_<i>".
+#[pyfunction]
+fn fillet_edges(py: Python<'_>, body: &Brep, edges: Vec<usize>, radius: f64, feature: &str) -> PyResult<Brep> {
+    let es: Vec<EdgeId> = edges.into_iter().map(|e| body.edge(e)).collect::<PyResult<_>>()?;
+    Ok(brep(py.detach(|| blend::fillet_edges(&body.b, &es, radius, feature)).map_err(err)?))
+}
+
+/// The edges (indices) bevelled by `distance` on both faces; new faces "feature.bevel_<i>".
+#[pyfunction]
+fn chamfer_edges(py: Python<'_>, body: &Brep, edges: Vec<usize>, distance: f64, feature: &str) -> PyResult<Brep> {
+    let es: Vec<EdgeId> = edges.into_iter().map(|e| body.edge(e)).collect::<PyResult<_>>()?;
+    Ok(brep(py.detach(|| blend::chamfer_edges(&body.b, &es, distance, feature)).map_err(err)?))
+}
+
+/// The solids of a STEP file, its faces named "feature.<n>".
+#[pyfunction]
+fn read_step(py: Python<'_>, text: &[u8], feature: &str) -> PyResult<Brep> {
+    let t = text.to_vec();
+    Ok(brep(py.detach(|| step::read_part(&t, feature)).map_err(err)?))
+}
+
+/// The solids to_bytes encoded.
+#[pyfunction]
+fn from_bytes(data: &[u8]) -> PyResult<Vec<Brep>> {
+    codec::from_bytes(data)
+        .map(|v| v.into_iter().map(brep).collect())
+        .ok_or_else(|| SpringrepError::new_err("not springrep's encoding"))
+}
+
+#[pymodule(name = "springrep")]
+fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("VERSION", ::springrep::VERSION)?;
+    m.add("SpringrepError", m.py().get_type::<SpringrepError>())?;
+    m.add_class::<Frame>()?;
+    m.add_class::<Transform>()?;
+    m.add_class::<Profile>()?;
+    m.add_class::<Region>()?;
+    m.add_class::<Brep>()?;
+    for f in [
+        wrap_pyfunction!(block, m)?,
+        wrap_pyfunction!(cylinder, m)?,
+        wrap_pyfunction!(sphere, m)?,
+        wrap_pyfunction!(cone, m)?,
+        wrap_pyfunction!(torus, m)?,
+        wrap_pyfunction!(extrude, m)?,
+        wrap_pyfunction!(revolve, m)?,
+        wrap_pyfunction!(union, m)?,
+        wrap_pyfunction!(difference, m)?,
+        wrap_pyfunction!(intersection, m)?,
+        wrap_pyfunction!(union_all, m)?,
+        wrap_pyfunction!(fillet_edges, m)?,
+        wrap_pyfunction!(chamfer_edges, m)?,
+        wrap_pyfunction!(read_step, m)?,
+        wrap_pyfunction!(from_bytes, m)?,
+    ] {
+        m.add_function(f)?;
+    }
+    Ok(())
+}
