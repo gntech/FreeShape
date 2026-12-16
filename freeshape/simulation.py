@@ -102,19 +102,14 @@ class SimulationError(Exception):
 
 # ---------------------------------------------------------------------- meshing
 def _face_props(face):
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    g = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(face, g)
-    c = g.CentreOfMass()
-    return g.Mass(), np.array([c.X(), c.Y(), c.Z()])
+    from . import kernel as K
+    return K.area_centroid(face)
 
 
 def _mesh(shape, mesh_size):
     """Tetrahedra for the solid, and for each of its B-rep faces (kernel.faces order) the boundary triangles on it.
     gmsh numbers surfaces its own way, so each is matched to a face by its area and centroid."""
     import gmsh
-    from OCP.BRepTools import BRepTools
     from . import kernel as K
 
     faces = K.faces(shape)
@@ -127,7 +122,7 @@ def _mesh(shape, mesh_size):
     os.close(fd)
     started = False
     try:
-        BRepTools.Write_s(shape, path)
+        K.export_brep([shape], path)
         gmsh.initialize(interruptible=False)
         started = True
         gmsh.option.setNumber("General.Terminal", 0)

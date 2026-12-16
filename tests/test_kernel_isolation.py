@@ -37,11 +37,9 @@ OCP_IMPORTS = {
     "plugin_examples/timing_pulley.py",
     "selection_tools.py",
     "sheetmetal.py",
-    "simulation.py",
     "stdparts.py",
     "ui/dialogs.py",
     "ui/mainwindow.py",
-    "ui/simulation_ui.py",
 }
 
 # TopoDS_Shape's methods: code calling these on a shape assumes the shape is OpenCascade's
@@ -67,7 +65,6 @@ SHAPE_METHOD_CALLS = {
     "plugin_examples/lighten.py": 1,
     "ui/dialogs.py": 1,
     "ui/mainwindow.py": 3,
-    "ui/simulation_ui.py": 1,
     "ui/viewport.py": 2,
 }
 

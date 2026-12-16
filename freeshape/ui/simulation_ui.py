@@ -119,9 +119,8 @@ class SimRunner(QObject):
         self._buf = ""
 
     def start(self, shape, setup: SIM.Setup):
-        from OCP.BRepTools import BRepTools
         self.job = tempfile.mkdtemp(prefix="freeshape_sim_")
-        BRepTools.Write_s(shape, os.path.join(self.job, "part.brep"))
+        K.export_brep([shape], os.path.join(self.job, "part.brep"))
         with open(os.path.join(self.job, "setup.json"), "w", encoding="utf-8") as fh:
             json.dump(SIM.heat_setup_to_dict(setup) if isinstance(setup, SIM.HeatSetup) else SIM.setup_to_dict(setup), fh)
         if os.environ.get("FREESHAPE_NO_SIM_WORKER"):           # tests: run here, now
@@ -607,7 +606,7 @@ class SimulationPanel(_ResizableFrame):
 
         def index(face):
             for i, f in enumerate(all_faces):
-                if f.IsSame(face):
+                if K.same(f, face):
                     return i
             raise K.KernelError("A picked face isn't on the part any more — pick it again")
         lo, hi = K.bbox(part.shape)
