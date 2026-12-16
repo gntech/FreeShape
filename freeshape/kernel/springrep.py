@@ -523,6 +523,8 @@ def shape_type(shape) -> str:
         return "wire"
     if isinstance(shape, Group):
         return "compound"
+    if isinstance(shape, Point):
+        return "vertex"
     return "shape"
 
 
@@ -566,6 +568,8 @@ def _vertex_ids(shape) -> list[int]:
 
 
 def vertex_points(shape):
+    if isinstance(shape, Point):
+        return shape.p.reshape(1, 3)
     if isinstance(shape, (SketchFace, SketchWire, SketchEdge)):
         ends = [e.points([0.0])[0][0] for e in edges(shape)]
         return np.array(ends, float).reshape(-1, 3)
@@ -587,6 +591,8 @@ def bbox(shape):
     elif isinstance(shape, (SketchFace, SketchWire, SketchEdge)):
         pts = np.vstack([e.points(np.linspace(0, 1, 65))[0] for e in edges(shape)])
         lo, hi = pts.min(axis=0), pts.max(axis=0)
+    elif isinstance(shape, Point):
+        lo, hi = shape.p, shape.p
     elif isinstance(shape, Group) and shape.items:
         boxes = [bbox(x) for x in shape.items]
         lo, hi = np.min([b[0] for b in boxes], axis=0), np.max([b[1] for b in boxes], axis=0)
@@ -749,6 +755,12 @@ def _moved(shape, t):
         pl = shape.plane
         return SketchFace(Plane(np.array(t.point(pl.origin)), np.array(t.vector(pl.xdir)),
                                 np.array(t.vector(pl.normal))), shape.region)
+    if isinstance(shape, SketchWire):
+        return SketchWire(_moved(shape.face, t), shape.loop)
+    if isinstance(shape, Point):
+        return Point(t.point(shape.p))
+    if isinstance(shape, Group):
+        return compound([_moved(x, t) for x in shape.items])
     raise KernelError("springrep backend: only solids and sketch regions can be moved yet")
 
 
@@ -1193,6 +1205,10 @@ def transformed(shape, trsf):
                           shape.region)
     if isinstance(shape, Group):
         return compound([transformed(x, M) for x in shape.items])
+    if isinstance(shape, SketchWire):
+        return SketchWire(transformed(shape.face, M), shape.loop)
+    if isinstance(shape, Point):
+        return Point(M[:3, :3] @ shape.p + M[:3, 3])
     return Body(_body(shape).b.affine(M[:3, :3].tolist(), tuple(M[:3, 3])))
 
 
@@ -1212,3 +1228,487 @@ def transform(shape, translate_v=(0, 0, 0), axis_p=(0, 0, 0), axis_d=(0, 0, 1), 
     if abs(angle_deg) > 1e-12:
         M = compose(M, rotation(axis_p, axis_d, math.radians(angle_deg)))
     return transformed(shape, M)
+
+
+# ---------------------------------------------------------------------------------------------------- loose wires and points
+class Point:
+    """A vertex on its own, at a point."""
+    __slots__ = ("p",)
+
+    def __init__(self, p):
+        self.p = np.asarray(p, float)
+
+
+class _Loops:
+    """The loops of curves that loose sketch edges belong to: no region, just a plane and the segments."""
+    __slots__ = ("plane", "_loops")
+
+    def __init__(self, plane: Plane, loops):
+        self.plane, self._loops = plane, loops
+
+    def loops(self):
+        return self._loops
+
+
+_XY = std_plane("Top")
+
+
+def _seg_name(n):
+    return n[0] if isinstance(n, list) and n else n
+
+
+def _plain(loop):
+    """A loop as the region constructor takes it (the loops a region gives name each piece by a list)."""
+    return [(*s[:-1], _seg_name(s[-1])) for s in loop]
+
+
+def _ccw(loop):
+    """The loop running counter-clockwise."""
+    if _loop_area(loop) >= 0:
+        return loop
+    out = []
+    for s in reversed(loop):
+        if s[0] == "line":
+            out.append(("line", s[2], s[1], s[3]))
+        else:
+            out.append(("arc", s[1], s[2], s[3] + s[4], -s[4], s[5]))
+    return out
+
+
+@_k
+def _loop_wire(loop, plane=_XY):
+    """A closed wire of one loop of (u, v) segments: the outline of a region of its own."""
+    return SketchWire(SketchFace(plane, sr.Region([_ccw(_plain(loop))])), 0)
+
+
+def rounded_polygon_wire(points, radii=None):
+    """Closed polygon wire in the XY plane with optionally rounded corners. radii[i] is the radius of the corner
+    points[i]."""
+    pts = [np.asarray(p, float)[:2] for p in points]
+    n = len(pts)
+    radii = list(radii) if radii is not None else [0.0] * n
+    corners = []
+    for i, p in enumerate(pts):
+        to_prev, to_next = pts[i - 1] - p, pts[(i + 1) % n] - p
+        len_prev, len_next = np.linalg.norm(to_prev), np.linalg.norm(to_next)
+        v1, v2 = to_prev / len_prev, to_next / len_next
+        alpha = math.acos(max(-1.0, min(1.0, float(v1 @ v2))))
+        r = float(radii[i])
+        if r <= 1e-9 or alpha > math.pi - 1e-6 or alpha < 1e-6:
+            corners.append((p, None, p))
+            continue
+        d = min(r / math.tan(alpha / 2), 0.499 * len_prev, 0.499 * len_next)
+        r = d * math.tan(alpha / 2)
+        bisector = (v1 + v2) / np.linalg.norm(v1 + v2)
+        corners.append((p + v1 * d, p + bisector * (r / math.sin(alpha / 2) - r), p + v2 * d))
+    loop = []
+    for i in range(n):
+        a, mid, b = corners[i]
+        if mid is not None:
+            c, r, a0, sw = _arc_through(tuple(a), tuple(mid), tuple(b))
+            loop.append(("arc", c, r, a0, sw, f"corner{i}"))
+        nxt = corners[(i + 1) % n][0]
+        if np.linalg.norm(nxt - b) > 1e-9:
+            loop.append(("line", tuple(map(float, b)), tuple(map(float, nxt)), f"side{i}"))
+    if len(loop) < 2 and not (loop and loop[0][0] == "arc"):
+        raise KernelError("The profile outline could not be built — check its sizes")
+    return _loop_wire(loop)
+
+
+def circle_wire(radius):
+    """A circle about the origin in the XY plane."""
+    return _loop_wire([("arc", (0.0, 0.0), float(radius), 0.0, math.tau, "circle")])
+
+
+def _wire_loop_in(wire: SketchWire, plane: Plane):
+    """The wire's loop in plane's (u, v) coordinates (the planes must be one)."""
+    pl = wire.face.plane
+    if not (np.allclose(pl.normal, plane.normal, atol=1e-9) and np.allclose(pl.xdir, plane.xdir, atol=1e-9)
+            and abs(float(np.asarray(pl.origin - plane.origin) @ plane.normal)) < 1e-9):
+        raise NotSupported("springrep backend: wires on different planes can't make one face yet")
+    du = float((pl.origin - plane.origin) @ plane.xdir)
+    dv = float((pl.origin - plane.origin) @ plane.ydir)
+    out = []
+    for s in _plain(wire.face.loops()[wire.loop]):
+        if s[0] == "line":
+            out.append(("line", (s[1][0] + du, s[1][1] + dv), (s[2][0] + du, s[2][1] + dv), s[3]))
+        else:
+            out.append(("arc", (s[1][0] + du, s[1][1] + dv), *s[2:]))
+    return out
+
+
+@_k
+def wire_face(wire):
+    """The face bounded by a planar closed wire (even if the wire is reversed)."""
+    if isinstance(wire, SketchFace):
+        return wire
+    if not isinstance(wire, SketchWire):
+        raise KernelError("springrep backend: wire_face needs a closed wire")
+    if wire.loop == 0 and len(wire.face.loops()) == 1:
+        return wire.face
+    return SketchFace(wire.face.plane, sr.Region([_ccw(_plain(wire.face.loops()[wire.loop]))]))
+
+
+face_from_wire = wire_face
+
+
+@_k
+def face_with_hole(outer, hole=None):
+    """The flat face inside the wire `outer`, less the inside of the wire `hole`."""
+    face = wire_face(outer)
+    if hole is None:
+        return face
+    cut_ = face.region.combine(sr.Region([_ccw(_wire_loop_in(hole, face.plane))]), "cut")
+    pieces = cut_.pieces() if not cut_.is_empty() else []
+    if len(pieces) != 1:
+        raise KernelError("The wall is too thick for this profile")
+    return SketchFace(face.plane, pieces[0])
+
+
+@_k
+def prism(shape, vec):
+    """A sketch region swept straight along vector vec, square to its plane or at a slant."""
+    if isinstance(shape, Group):
+        return fuse_all([prism(x, vec) for x in shape.items])
+    if not isinstance(shape, SketchFace):
+        raise NotSupported(f"springrep backend: only flat regions can be swept into prisms yet, not "
+                           f"{shape_type(shape)}s")
+    v = np.asarray(vec, float)
+    pl = shape.plane
+    n = np.asarray(pl.normal, float)
+    h = float(v @ n)
+    if abs(h) < 1e-9:
+        raise KernelError("The prism direction lies in the face's plane")
+    feat = _feature("extrude")
+    lo = min(0.0, h)
+    parts = [sr.extrude(prof, _plane_frame(pl, lo), abs(h), feat) for prof in shape.region.profiles()]
+    b = parts[0] if len(parts) == 1 else sr.union_all(parts)
+    side = v - h * n
+    if np.linalg.norm(side) > 1e-12 * max(1.0, abs(h)):
+        M = np.eye(3) + np.outer(side, n) / h                 # shear: each layer slides along side
+        b = b.affine(M.tolist(), tuple(-(float(n @ pl.origin) / h) * side))
+    return Body(b)
+
+
+def swept_together(profile_faces, sweep):
+    """Each profile swept (sweep(face) -> shape) and the results joined."""
+    parts = [sweep(f) for f in profile_faces]
+    if len(parts) == 1:
+        return parts[0]
+    if all(isinstance(p, Body) for p in parts):
+        return fuse_all(parts)
+    return compound(parts)
+
+
+def wires(shape):
+    return explore(shape, "wire")
+
+
+def explore(shape, kind):
+    """The shape's sub-shapes of one kind (solid, shell, face, wire, edge, vertex)."""
+    if kind == "solid":
+        return solids(shape)
+    if kind == "face":
+        return faces(shape)
+    if kind == "edge":
+        return edges(shape)
+    if isinstance(shape, Group):
+        return [x for s in shape.items for x in explore(s, kind)]
+    if kind == "vertex":
+        if isinstance(shape, Point):
+            return [shape]
+        if isinstance(shape, (Body, Sub)):
+            body = shape if isinstance(shape, Body) else shape.body
+            return [Sub(body, "vertex", v) for v in _vertex_ids(shape)]
+        return [Point(p) for p in vertex_points(shape)]
+    if kind == "wire":
+        if isinstance(shape, SketchWire):
+            return [shape]
+        if isinstance(shape, SketchFace):
+            return [SketchWire(shape, i) for i in range(len(shape.loops()))]
+        if isinstance(shape, (Body, Sub)):
+            raise NotSupported("springrep backend: a solid's wires aren't supported yet")
+        return []
+    if kind == "shell":
+        raise NotSupported("springrep backend: shells aren't supported yet")
+    raise KernelError(f"Unknown kind of shape: {kind}")
+
+
+def _as(kind, shape):
+    if shape_type(shape) != kind and not (kind == "solid" and isinstance(shape, Body)):
+        raise KernelError(f"Expected a {kind}, got a {shape_type(shape)}")
+    return shape
+
+
+def as_face(shape):
+    return _as("face", shape)
+
+
+def as_wire(shape):
+    return _as("wire", shape)
+
+
+def as_solid(shape):
+    return _as("solid", shape)
+
+
+def as_edge(shape):
+    return _as("edge", shape)
+
+
+def reversed_shape(shape):
+    """springrep's solids always face out: turning one inside out gives it back as it is."""
+    if isinstance(shape, Body):
+        return shape
+    raise NotSupported("springrep backend: only solids can be reversed yet")
+
+
+def unify(shape, concat_bsplines=True):
+    """springrep's booleans leave no coplanar faces or collinear edges to merge."""
+    return shape
+
+
+@_k
+def extent_along(shape, d) -> float:
+    """The length the shape covers along the unit direction d."""
+    d = np.asarray(d, float)
+    d = d / np.linalg.norm(d)
+    if isinstance(shape, Body):
+        M = to_world_axes((0, 0, 0), d, _x_for(d))[:3, :3].T          # d → Z
+        lo, hi = shape.b.affine(M.tolist(), (0.0, 0.0, 0.0)).bbox()
+        return float(hi[2] - lo[2])
+    pts = np.vstack([discretize_edge(e, 1e-4) for e in edges(shape)] or [vertex_points(shape)])
+    s = pts @ d
+    return float(s.max() - s.min()) if len(s) else 0.0
+
+
+def material_at(shape, point) -> bool:
+    return point_in_solid(shape, point)
+
+
+def vertex_at(p):
+    """A vertex at point p."""
+    return Point(p)
+
+
+def _sketch_seg(c, name):
+    """A sketch curve dict as one region segment tuple (in (u, v)); None if it's too small to be one."""
+    t = c["type"]
+    if t == "line":
+        a, b = tuple(map(float, c["p1"])), tuple(map(float, c["p2"]))
+        return ("line", a, b, name) if math.dist(a, b) > 1e-7 else None
+    if t == "circle":
+        return ("arc", tuple(map(float, c["c"])), float(c["r"]), 0.0, math.tau, name) if c["r"] >= 1e-7 else None
+    if t == "arc":
+        p1, pm, p2 = (tuple(map(float, c[k])) for k in ("p1", "pm", "p2"))
+        if min(math.dist(p1, pm), math.dist(p2, pm), math.dist(p1, p2)) < 1e-7:
+            return None
+        arc = _arc_through(p1, pm, p2)
+        return None if arc is None else ("arc", *arc, name)
+    raise NotSupported(f"springrep backend: {t} curves in sketches aren't supported yet")
+
+
+def make_sketch_edges(plane: Plane, curves) -> list:
+    """curves: list of dicts {'type': 'line'|'circle'|'arc', ...} in sketch (u, v) coordinates."""
+    out = []
+    for i, c in enumerate(curves):
+        s = _sketch_seg(c, str(c.get("id", f"c{i}")))
+        if s is not None:
+            out.append(SketchEdge(_Loops(plane, [[s]]), 0, 0))
+    return out
+
+
+def snap_features(shape):
+    """3D points a drawing dimension can attach to: (vertices Nx3, [(centre, axis, radius, full, from_face)]).
+    Vertices only on full circles or seams come out as NaN rows, so the rest keep their indices."""
+    body = _body(shape)
+    b = body.b
+    real = set()
+    for e in b.edge_ids():
+        fs = b.edge_faces(e)
+        if len(fs) != len(set(fs)):
+            continue                                       # a seam
+        v0, v1 = b.edge_vertices(e)
+        c = b.edge_curve(e)
+        if v0 == v1 or c["kind"] == "degenerate":
+            continue                                       # a full loop has no real corner
+        real.update((v0, v1))
+    verts = [np.array(b.vertex_point(v), float) if v in real else np.full(3, np.nan) for v in b.vertex_ids()]
+    circles, seen = [], {}
+    for e in b.edge_ids():
+        c = b.edge_curve(e)
+        if c["kind"] != "circle":
+            continue
+        ctr, ax, r = np.array(c["origin"], float), np.array(c["z"], float), float(c["radius"])
+        t0, t1 = c["range"]
+        full = abs((t1 - t0) - math.tau) < 1e-7
+        k = (tuple(np.round(ctr, 6)), round(r, 6))
+        if k in seen:
+            if full:
+                j = seen[k]
+                circles[j] = (*circles[j][:3], True, False)
+            continue
+        seen[k] = len(circles)
+        circles.append((ctr, ax, r, full, False))
+    for f in b.face_ids():
+        s = b.face_surface(f)
+        if s["kind"] != "cylinder":
+            continue
+        ax = np.array(s["z"], float)
+        p0 = np.array(s["origin"], float)
+        ctr = p0 - ax * float(p0 @ ax)
+        r = float(s["radius"])
+        full = any(len(b.edge_faces(e)) != len(set(b.edge_faces(e))) for e in _face_edges(body, f))
+        k = ("cyl", tuple(np.round(ctr, 6)), tuple(np.round(np.abs(ax), 6)), round(r, 6))
+        if k in seen:
+            continue
+        seen[k] = len(circles)
+        circles.append((ctr, ax, r, full, True))
+    return (np.array(verts) if verts else np.zeros((0, 3))), circles
+
+
+def _edge_at(edge, ts):
+    """(points, derivatives) at parameters ts in [0, 1] of the edge's range."""
+    ts = np.asarray(ts, float)
+    if isinstance(edge, SketchEdge):
+        return edge.points(ts)
+    if not (isinstance(edge, Sub) and edge.kind == "edge"):
+        raise KernelError("springrep backend: expected an edge")
+    b = edge.body.b
+    c = b.edge_curve(edge.i)
+    if c["kind"] == "degenerate":
+        p = np.array(b.vertex_point(b.edge_vertices(edge.i)[0]), float)
+        return np.tile(p, (len(ts), 1)), np.zeros((len(ts), 3))
+    t0, t1 = c["range"]
+    h = 1e-6 * (t1 - t0)
+    u = t0 + (t1 - t0) * ts
+    p = np.array([b.edge_eval(edge.i, float(t)) for t in u], float).reshape(-1, 3)
+    lo, hi = np.maximum(u - h, t0), np.minimum(u + h, t1)
+    d = (np.array([b.edge_eval(edge.i, float(t)) for t in hi]) - np.array([b.edge_eval(edge.i, float(t)) for t in lo]))
+    return p, d.reshape(-1, 3) / (hi - lo)[:, None]
+
+
+def _is_line(edge) -> bool:
+    if isinstance(edge, SketchEdge):
+        return edge.seg()[0] == "line"
+    return edge.body.b.edge_curve(edge.i)["kind"] == "line"
+
+
+def edge_points(edge, n=16) -> np.ndarray:
+    """Points on an edge evenly in its parameter: the two ends for a line, n + 1 points for a curve."""
+    n = 1 if _is_line(edge) else n
+    return _edge_at(edge, np.linspace(0.0, 1.0, n + 1))[0]
+
+
+def edge_ends(edge):
+    """[(point, derivative)] at the edge's start, end and the middle of its parameter range."""
+    p, d = _edge_at(edge, [0.0, 1.0, 0.5])
+    return [(p[i], d[i]) for i in range(3)]
+
+
+def is_degenerated(edge) -> bool:
+    """An edge with no length: the pole of a sphere."""
+    return isinstance(edge, Sub) and edge.body.b.edge_curve(edge.i)["kind"] == "degenerate"
+
+
+def is_seam(edge, face) -> bool:
+    """The edge where a face closes on itself (the seam of a cylinder)."""
+    if not (isinstance(edge, Sub) and isinstance(face, Sub)):
+        return False
+    fs = edge.body.b.edge_faces(edge.i)
+    return fs.count(face.i) > 1
+
+
+def edge_length(edge) -> float:
+    """The edge's arc length."""
+    if isinstance(edge, SketchEdge):
+        return _sketch_edge_info(edge)["len"]
+    return float(edge.body.b.edge_length(edge.i))
+
+
+_CURVE_TYPE_NAME = {"line": "line", "circle": "circle", "ellipse": "ellipse", "bspline": "bspline",
+                    "nurbs": "bspline", "intersection": "bspline"}
+
+
+def curve_type(edge) -> str:
+    """line, circle, ellipse, bspline or other."""
+    if isinstance(edge, SketchEdge):
+        return "line" if edge.seg()[0] == "line" else "circle"
+    return _CURVE_TYPE_NAME.get(edge.body.b.edge_curve(edge.i)["kind"], "other")
+
+
+def line_direction(edge) -> np.ndarray:
+    """The direction of a straight edge's line."""
+    ln = edge_line(edge)
+    if ln is None:
+        raise KernelError("The edge isn't straight")
+    return np.asarray(ln[1], float)
+
+
+def signed_volume(shape) -> float:
+    """The volume (springrep's solids are never inside out)."""
+    return volume(shape)
+
+
+def volume_centroid(shape) -> np.ndarray:
+    return mass_props(shape)["centroid"]
+
+
+def optimal_bbox(shapes):
+    """(low, high) corners of the box round the shapes."""
+    boxes = [bbox(s) for s in shapes]
+    return np.min([b[0] for b in boxes], axis=0), np.max([b[1] for b in boxes], axis=0)
+
+
+def span_along(shape, origin, d):
+    """The range (low, high) the shape covers along the direction d through origin."""
+    d = np.asarray(d, float)
+    d = d / np.linalg.norm(d)
+    o = float(np.asarray(origin, float) @ d)
+    if isinstance(shape, Body):
+        M = to_world_axes((0, 0, 0), d, _x_for(d))[:3, :3].T          # d → Z
+        lo, hi = shape.b.affine(M.tolist(), (0.0, 0.0, 0.0)).bbox()
+        return float(lo[2]) - o, float(hi[2]) - o
+    pts = np.vstack([discretize_edge(e, 1e-4) for e in edges(shape)] or [vertex_points(shape)])
+    s = pts @ d - o
+    return float(s.min()), float(s.max())
+
+
+def box_on_axes(corner, z, x, dx, dy, dz):
+    """A box with a corner at `corner`, along the axes X = x, Z = z (Y = Z × X)."""
+    return transformed(box(dx, dy, dz), to_world_axes(corner, z, x))
+
+
+def plane_axis(face, outward=False):
+    """(point, normal) of the plane a flat face lies on (outward: pointing out of the material); None if the face
+    isn't flat."""
+    if isinstance(face, SketchFace):
+        return np.asarray(face.plane.origin, float), np.asarray(face.plane.normal, float)
+    s = face.body.b.face_surface(face.i)
+    if s["kind"] != "plane":
+        return None
+    n = _outward_normal(face.body, face.i, s) if outward else np.asarray(s["z"], float)
+    return np.asarray(s["origin"], float), n
+
+
+def face_middle(face):
+    """(point, outward normal) at a point well inside the face."""
+    p = interior_point(face)
+    if isinstance(face, SketchFace):
+        return p, np.asarray(face.plane.normal, float)
+    return p, np.asarray(face.body.b.face_normal_near(face.i, tuple(map(float, p))), float)
+
+
+def ray_crossings(shape, o, d):
+    """Distances along the ray from o along d where it crosses the shape's faces, behind o left out."""
+    return [t for t in ray_hits(shape, o, d) if t >= -1e-9]
+
+
+def segment_edge(a, b):
+    """The straight edge from point a to point b."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    L = float(np.linalg.norm(b - a))
+    if L < 1e-12:
+        raise KernelError("The edge has no length")
+    x = (b - a) / L
+    return SketchEdge(_Loops(Plane(a, x, any_perpendicular(x)), [[("line", (0.0, 0.0), (L, 0.0), "segment")]]), 0, 0)
