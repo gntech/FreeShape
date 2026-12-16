@@ -11,8 +11,8 @@ face_info, ...) and passes it back in. A handle of one backend means nothing to 
 
 The data types every backend shares (one KernelError, one Plane, one Mesh) are in types.py.
 
-Saved documents keep face_info/edge_info's "type" codes (SURFACE_CODE / CURVE_CODE: OpenCascade's GeomAbs
-numbering), so a backend reports its surfaces and curves in those codes too.
+Saved documents keep face_info/edge_info's "type" codes (types.SURFACE_CODE / CURVE_CODE), so every backend
+reports its surfaces and curves in those codes.
 """
 from __future__ import annotations
 
@@ -20,16 +20,10 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
-from .types import Mesh, Plane
+from .types import CURVE_CODE, SURFACE_CODE, Mesh, Plane  # noqa: F401  (the codes: face_info/edge_info "type")
 
 Shape = Any         # a backend's handle: a solid, a compound of them, a face, an edge, a vertex, ...
 Point = Any         # three numbers: a sequence or an array
-
-# face_info / edge_info "type": OpenCascade's GeomAbs_SurfaceType and GeomAbs_CurveType numbering.
-SURFACE_CODE = {"plane": 0, "cylinder": 1, "cone": 2, "sphere": 3, "torus": 4, "bezier": 5, "bspline": 6,
-                "revolution": 7, "extrusion": 8, "offset": 9, "other": 10}
-CURVE_CODE = {"line": 0, "circle": 1, "ellipse": 2, "hyperbola": 3, "parabola": 4, "bezier": 5, "bspline": 6,
-              "offset": 7, "other": 8}
 
 
 @runtime_checkable

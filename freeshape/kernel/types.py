@@ -1,7 +1,7 @@
-"""The kernel's own data types, the same whichever backend makes the geometry.
+"""The kernel's own data types and tables, the same whichever backend makes the geometry.
 
 The app catches KernelError, keeps Planes in its documents and draws Meshes; a backend raises, takes and
-returns these and never a type of its own in their place.
+returns these and never a type of its own in their place. The tables are plain data every backend shares.
 """
 from __future__ import annotations
 
@@ -73,3 +73,27 @@ class Mesh:
     edge_polys: list = field(default_factory=list)    # per edge (k,3) polyline
     vertices: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), np.float32))   # shape vertices, in order
     face_edges: list = field(default_factory=list)    # per face: indices (into edge_polys) of its boundary edges
+
+
+# ------------------------------------------------------------------------------------------------ tables
+# The numbers face_info() and edge_info() give as "type". Documents save them in their references to faces and
+# edges, so they never change, whichever backend works the geometry out. (They began as OpenCascade's GeomAbs
+# codes; tests/test_kernel_contract.py checks they still agree.)
+SURFACE_CODE = {"plane": 0, "cylinder": 1, "cone": 2, "sphere": 3, "torus": 4, "bezier": 5, "bspline": 6,
+                "revolution": 7, "extrusion": 8, "offset": 9, "other": 10}
+CURVE_CODE = {"line": 0, "circle": 1, "ellipse": 2, "hyperbola": 3, "parabola": 4, "bezier": 5, "bspline": 6,
+              "offset": 7, "other": 8}
+
+# STL resolution: (largest distance from the true surface in mm, largest angle between neighbouring facets in °)
+STL_RESOLUTIONS = {"coarse": (0.2, 30.0), "medium": (0.05, 17.0), "fine": (0.01, 6.0)}
+
+SWEEP_CONTROLS = [("none", "Normal to the path"), ("keep", "Keep profile orientation"),
+                  ("lock_direction", "Lock to a direction"), ("lock_faces", "Lock to faces"),
+                  ("guide", "Follow a guide curve")]
+
+
+MAX_FIT_POINTS = 2000      # the most points a fitted surface takes
+
+# ISO 261 coarse pitches
+ISO_PITCH = {"M1.6": 0.35, "M2": 0.4, "M2.5": 0.45, "M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25,
+             "M10": 1.5, "M12": 1.75, "M14": 2.0, "M16": 2.0, "M20": 2.5, "M24": 3.0}

@@ -26,8 +26,9 @@ import math
 import numpy as np
 import springrep as sr
 
-from .interface import CURVE_CODE, SURFACE_CODE
-from .types import KernelError, Mesh, Plane, std_plane  # noqa: F401  (shared by every backend)
+from .types import (  # noqa: F401  (shared by every backend)
+    KernelError, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
+    MAX_FIT_POINTS, ISO_PITCH)
 
 EDGE_ANGLE = 0.1
 _names = itertools.count(1)

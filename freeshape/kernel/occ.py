@@ -11,7 +11,9 @@ import math
 
 import numpy as np
 
-from .types import KernelError, Plane, std_plane, Mesh  # noqa: F401  (shared by every backend)
+from .types import (  # noqa: F401  (shared by every backend)
+    KernelError, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
+    MAX_FIT_POINTS, ISO_PITCH)
 from OCP.gp import gp_Pnt, gp_Vec, gp_Dir, gp_Ax1, gp_Ax2, gp_Ax3, gp_Pln, gp_Circ, gp_Trsf
 from OCP.BRepBuilderAPI import (
     BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform,
@@ -374,12 +376,6 @@ _CURVE_TYPES = _geomabs_names([
 ])
 
 
-# The numbers face_info() and edge_info() give as "type": OCC's GeomAbs codes. Documents save them in their
-# references to faces and edges, so they stay as they are whatever kernel works the geometry out.
-SURFACE_CODE = {name: int(t) for t, name in _SURFACE_TYPES.items()}
-CURVE_CODE = {name: int(t) for t, name in _CURVE_TYPES.items()}
-
-
 def surface_type(face) -> str:
     """plane, cylinder, cone, sphere, torus, bezier, bspline, revolution, extrusion, offset or other."""
     return _SURFACE_TYPES.get(BRepAdaptor_Surface(face).GetType(), "other")
@@ -596,7 +592,7 @@ def _face_info(face) -> dict:
     BRepGProp.SurfaceProperties_s(face, g)
     ad = BRepAdaptor_Surface(face)
     st = ad.GetType()
-    info = {"kind": "face", "area": g.Mass(), "c": _np(g.CentreOfMass()).tolist(), "type": int(st)}
+    info = {"kind": "face", "area": g.Mass(), "c": _np(g.CentreOfMass()).tolist(), "type": SURFACE_CODE[_SURFACE_TYPES.get(st, "other")]}
     if st == GeomAbs_Plane:
         pl = ad.Plane()
         n = _np(pl.Axis().Direction())
@@ -645,7 +641,7 @@ def edge_info(edge) -> dict:
     BRepGProp.LinearProperties_s(edge, g)
     ad = BRepAdaptor_Curve(edge)
     ct = ad.GetType()
-    info = {"kind": "edge", "len": g.Mass(), "c": _np(g.CentreOfMass()).tolist(), "type": int(ct)}
+    info = {"kind": "edge", "len": g.Mass(), "c": _np(g.CentreOfMass()).tolist(), "type": CURVE_CODE[_CURVE_TYPES.get(ct, "other")]}
     if ct == GeomAbs_Line:
         info["d"] = _np(ad.Line().Direction()).tolist()
         info["p0"] = _np(ad.Value(ad.FirstParameter())).tolist()
@@ -2983,10 +2979,6 @@ def export_step(shapes, path):
         raise KernelError("STEP export failed")
 
 
-# STL resolution: (largest distance from the true surface in mm, largest angle between neighbouring facets in °)
-STL_RESOLUTIONS = {"coarse": (0.2, 30.0), "medium": (0.05, 17.0), "fine": (0.01, 6.0)}
-
-
 def export_stl(shapes, path, defl=0.05, angle=17.0):
     """Binary STL. defl: the facets stay within this distance (mm) of the true surface; angle: the most two
     neighbouring facets on a curve may turn (degrees)."""
@@ -3554,11 +3546,6 @@ def make_wire(edge_list):
     if not mk.IsDone():
         raise KernelError("Path edges must connect end to end")
     return mk.Wire()
-
-
-SWEEP_CONTROLS = [("none", "Normal to the path"), ("keep", "Keep profile orientation"),
-                  ("lock_direction", "Lock to a direction"), ("lock_faces", "Lock to faces"),
-                  ("guide", "Follow a guide curve")]
 
 
 def _pipe_shell(path_wire, wire, control=None, solid=True):
@@ -4688,9 +4675,6 @@ def fill_face(bounds, continuity="position", points=()):
     return got[0]
 
 
-MAX_FIT_POINTS = 2000
-
-
 def fit_surface(points, tolerance=0.1):
     """A smooth surface fitted through points (three or more, not all in a line), trimmed to the rectangle of its
     own (u, v) they span — so it can reach a little past the outermost points at the corners. Returns (face, the
@@ -5122,9 +5106,6 @@ def edge_polyline(edge, n=32):
 
 # --------------------------------------------------------------------------- modelled threads
 
-# ISO 261 coarse pitches
-ISO_PITCH = {"M1.6": 0.35, "M2": 0.4, "M2.5": 0.45, "M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25,
-             "M10": 1.5, "M12": 1.75, "M14": 2.0, "M16": 2.0, "M20": 2.5, "M24": 3.0}
 THREAD_H = 0.5413   # thread depth (5H/8) as a fraction of the pitch, ISO 68-1
 
 

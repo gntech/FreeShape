@@ -71,10 +71,11 @@ def test_backend_shares_the_kernels_types(kb):
     assert kb.KernelError is KernelError and kb.Plane is Plane and kb.Mesh is Mesh
 
 
-def test_occ_numbers_types_as_the_interface_says():
+def test_saved_type_codes_are_still_opencascades():
+    # documents saved before the codes became the kernel's own hold OpenCascade's GeomAbs numbers
     occ = _backend("occ")
-    assert occ.SURFACE_CODE == interface.SURFACE_CODE
-    assert occ.CURVE_CODE == interface.CURVE_CODE
+    assert {name: int(t) for t, name in occ._SURFACE_TYPES.items()} == interface.SURFACE_CODE
+    assert {name: int(t) for t, name in occ._CURVE_TYPES.items()} == interface.CURVE_CODE
 
 
 # ---------------------------------------------------------------------------------------------- primitives
