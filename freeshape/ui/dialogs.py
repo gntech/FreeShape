@@ -85,7 +85,7 @@ def pick_to_item(vp, pick: Pick, want: set):
             if sfid == fid and eid in sr.sketch.entities:
                 line = sr.sketch.entities[eid].get("type") == "line"
                 return ("edge", {"kind": "sketch_curve", "sketch": fid, "entity": eid,
-                                 "type": int(K.GeomAbs_Line) if line else -1})
+                                 "type": K.CURVE_CODE["line"] if line else -1})
         return None
     if k == "sketch_line" and "sketch_line" in want:
         # one sketch curve on its own (Measure value) — before 'a sketch line picks the region it bounds'
