@@ -24,7 +24,7 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.GCPnts import GCPnts_QuasiUniformDeflection, GCPnts_TangentialDeflection
 from OCP.GC import GC_MakeArcOfCircle
-from OCP.GeomAbs import GeomAbs_Plane, GeomAbs_Line, GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_C1
+from OCP.GeomAbs import GeomAbs_Plane, GeomAbs_Line, GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_C1
 from OCP.TopAbs import (
     TopAbs_FACE, TopAbs_EDGE, TopAbs_SOLID, TopAbs_REVERSED, TopAbs_VERTEX, TopAbs_COMPOUND, TopAbs_COMPSOLID,
     TopAbs_SHELL, TopAbs_WIRE, TopAbs_SHAPE,
@@ -476,6 +476,105 @@ def tangent_at_middle(edge):
     p, v = gp_Pnt(), gp_Vec()
     ad.D1(t, p, v)
     return _np(p), np.array([v.X(), v.Y(), v.Z()])
+
+
+# --------------------------------------------------------------------------- measuring (the Measure value feature)
+
+def plane_square(plane: Plane, half):
+    """A square of a plane, 2·half across, centred on its origin."""
+    return BRepBuilderAPI_MakeFace(gp_Pln(plane.gp_ax3()), -half, half, -half, half).Face()
+
+
+def line_edge(p, d, t0, t1):
+    """The straight edge from p + t0·d to p + t1·d (d scaled to unit length)."""
+    from OCP.gp import gp_Lin
+    return BRepBuilderAPI_MakeEdge(gp_Lin(gp_Pnt(*map(float, p)), gp_Dir(*map(float, d))), t0, t1).Edge()
+
+
+def sphere_radius(face) -> float:
+    return BRepAdaptor_Surface(face).Sphere().Radius()
+
+
+def length_centroid(shape):
+    """(length, centroid) of an edge or a shape's edges."""
+    g = GProp_GProps()
+    BRepGProp.LinearProperties_s(shape, g)
+    return g.Mass(), _np(g.CentreOfMass())
+
+
+def moment_of_inertia(shape, axis_p, axis_d, dim) -> float:
+    """The moment of inertia (unit density) about an axis, of the shape's volume (dim 3), its faces (dim 2) or its
+    edges (dim 1)."""
+    g = GProp_GProps()
+    if dim == 3:
+        BRepGProp.VolumeProperties_s(shape, g)
+    elif dim == 2:
+        BRepGProp.SurfaceProperties_s(shape, g)
+    else:
+        BRepGProp.LinearProperties_s(shape, g)
+    return g.MomentOfInertia(gp_Ax1(gp_Pnt(*map(float, axis_p)), gp_Dir(*map(float, axis_d))))
+
+
+def extend_edge(edge, big):
+    """A straight edge as a line `big` long each way, an arc as its whole circle; any other edge as it is."""
+    ad = BRepAdaptor_Curve(edge)
+    if ad.GetType() == GeomAbs_Line:
+        return BRepBuilderAPI_MakeEdge(ad.Line(), -big, big).Edge()
+    if ad.GetType() == GeomAbs_Circle:
+        return BRepBuilderAPI_MakeEdge(ad.Circle()).Edge()
+    return edge
+
+
+def extend_face(face, big):
+    """A face grown to its whole surface: a plane `big` each way, a cylinder `big` along its axis each way, a
+    sphere whole, any other surface untrimmed."""
+    ad = BRepAdaptor_Surface(face)
+    t = ad.GetType()
+    if t == GeomAbs_Plane:
+        return BRepBuilderAPI_MakeFace(ad.Plane(), -big, big, -big, big).Face()
+    if t == GeomAbs_Cylinder:
+        return BRepBuilderAPI_MakeFace(ad.Cylinder(), 0, 2 * math.pi, -big, big).Face()
+    if t == GeomAbs_Sphere:
+        return BRepBuilderAPI_MakeFace(ad.Sphere()).Face()
+    return BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(face), 1e-7).Face()
+
+
+def ray_crossings(shape, o, d):
+    """Distances along the ray from o along d where it crosses the shape's faces, in the order found, behind o
+    left out. (ray_hits gives them all, sorted.)"""
+    from OCP.BRepIntCurveSurface import BRepIntCurveSurface_Inter
+    from OCP.gp import gp_Lin
+    it = BRepIntCurveSurface_Inter()
+    it.Init(shape, gp_Lin(gp_Pnt(*map(float, o)), gp_Dir(*map(float, d))), 1e-7)
+    out = []
+    while it.More():
+        if it.W() >= -1e-9:
+            out.append(float(it.W()))
+        it.Next()
+    return out
+
+
+def tangents_at_closest(ea, eb):
+    """Unit tangents of two edges where they come closest to each other."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    d = BRepExtrema_DistShapeShape(ea, eb)
+    d.Perform()
+    if not d.IsDone() or d.NbSolution() == 0:
+        raise KernelError("Couldn't find where these edges are closest")
+    out = []
+    for i, e in ((1, ea), (2, eb)):
+        try:
+            t = d.ParOnEdgeS1(1) if i == 1 else d.ParOnEdgeS2(1)
+        except Exception:                      # the closest point is an end vertex
+            ad0 = BRepAdaptor_Curve(e)
+            q = d.PointOnShape1(1) if i == 1 else d.PointOnShape2(1)
+            t = min((ad0.FirstParameter(), ad0.LastParameter()), key=lambda u: ad0.Value(u).Distance(q))
+        ad = BRepAdaptor_Curve(e)
+        pnt, v = gp_Pnt(), gp_Vec()
+        ad.D1(t, pnt, v)
+        w = np.array([v.X(), v.Y(), v.Z()])
+        out.append(w / np.linalg.norm(w))
+    return out
 
 
 # --------------------------------------------------------------------------- measurements / signatures
