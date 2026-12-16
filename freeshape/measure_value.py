@@ -75,16 +75,11 @@ DEFAULTS = {"name": "v", "mtype": "fixed_length", "expr": "10", "unit": "mm", "a
 
 # --------------------------------------------------------------------------- resolving the picks
 def _vertex(pt):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.gp import gp_Pnt
-    return BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(x) for x in pt])).Vertex()
+    return K.vertex_at(pt)
 
 
 def _plane_face(pl, half=1e4):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt
-    ax = gp_Ax3(gp_Pnt(*pl.origin), gp_Dir(*pl.normal), gp_Dir(*pl.xdir))
-    return BRepBuilderAPI_MakeFace(gp_Pln(ax), -half, half, -half, half).Face()
+    return K.plane_square(pl, half)
 
 
 def resolve_items(state, entities):
@@ -123,20 +118,13 @@ def _geom(kind, shape):
         shape = K.edges(shape)[0]
     g = M._geom("face" if kind == "region" else kind, shape)
     if g["type"] == "other" and kind == "face":
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
-        from OCP.GeomAbs import GeomAbs_Sphere
-        ad = BRepAdaptor_Surface(shape)
-        if ad.GetType() == GeomAbs_Sphere:
-            sp = ad.Sphere()
-            loc = sp.Location()
-            return {"type": "sphere", "p": np.array([loc.X(), loc.Y(), loc.Z()]), "r": sp.Radius()}
+        if K.surface_type(shape) == "sphere":
+            return {"type": "sphere", "p": K.sphere_centre(shape), "r": K.sphere_radius(shape)}
     return g
 
 
 def _point(v):
-    from OCP.BRep import BRep_Tool
-    p = BRep_Tool.Pnt_s(v)
-    return np.array([p.X(), p.Y(), p.Z()])
+    return K.vertex_point(v)
 
 
 def _centre(kind, shape):
@@ -154,19 +142,13 @@ def _centre(kind, shape):
 
 
 def _centroid(kind, shape):
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
     if kind == "vertex":
         return _point(shape)
     if kind == "part" and K.solids(shape):
         return np.asarray(K.mass_props(shape)["centroid"], float)
-    g = GProp_GProps()
     if kind in ("face", "region", "plane", "part"):
-        BRepGProp.SurfaceProperties_s(shape, g)
-    else:
-        BRepGProp.LinearProperties_s(shape, g)
-    c = g.CentreOfMass()
-    return np.array([c.X(), c.Y(), c.Z()])
+        return K.area_centroid(shape)[1]
+    return K.length_centroid(shape)[1]
 
 
 def _samples(kind, shape):
@@ -245,29 +227,11 @@ BIG = 1e5
 def _extended(kind, shape):
     """The shape grown to its whole underlying geometry: a straight edge → a (very long) line, an arc → its full
     circle, a face → its whole surface (planes and cylinders very large, spheres whole). Others are unchanged."""
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
-    from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane, GeomAbs_Sphere
     try:
         if kind == "edge" and len(K.edges(shape)) == 1:
-            e = K.edges(shape)[0]
-            ad = BRepAdaptor_Curve(e)
-            if ad.GetType() == GeomAbs_Line:
-                return BRepBuilderAPI_MakeEdge(ad.Line(), -BIG, BIG).Edge()
-            if ad.GetType() == GeomAbs_Circle:
-                return BRepBuilderAPI_MakeEdge(ad.Circle()).Edge()
-            return e
+            return K.extend_edge(K.edges(shape)[0], BIG)
         if kind in ("face", "region"):
-            ad = BRepAdaptor_Surface(shape)
-            t = ad.GetType()
-            if t == GeomAbs_Plane:
-                return BRepBuilderAPI_MakeFace(ad.Plane(), -BIG, BIG, -BIG, BIG).Face()
-            if t == GeomAbs_Cylinder:
-                return BRepBuilderAPI_MakeFace(ad.Cylinder(), 0, 2 * math.pi, -BIG, BIG).Face()
-            if t == GeomAbs_Sphere:
-                return BRepBuilderAPI_MakeFace(ad.Sphere()).Face()
-            return BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(shape), 1e-7).Face()
+            return K.extend_face(shape, BIG)
     except Exception:
         pass
     return shape
@@ -317,16 +281,7 @@ def _frame(state, p):
 
 def _ray_hits(shape, o, d):
     """Distances along the ray (o, d) where it crosses the shape's faces, nearest first (t >= 0)."""
-    from OCP.BRepIntCurveSurface import BRepIntCurveSurface_Inter
-    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
-    it = BRepIntCurveSurface_Inter()
-    it.Init(shape, gp_Lin(gp_Pnt(*map(float, o)), gp_Dir(*map(float, d))), 1e-7)
-    out = []
-    while it.More():
-        if it.W() >= -1e-9:
-            out.append(float(it.W()))
-        it.Next()
-    return out
+    return K.ray_crossings(shape, o, d)
 
 
 def _matching(shape, kind, picked, tol=1e-6):
@@ -356,40 +311,14 @@ def _matching(shape, kind, picked, tol=1e-6):
 
 def _tangent_at_closest(ea, eb):
     """Unit tangents of two edges at their closest points (for the angle between curved edges)."""
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.gp import gp_Pnt, gp_Vec
-    d = BRepExtrema_DistShapeShape(ea, eb)
-    d.Perform()
-    if not d.IsDone() or d.NbSolution() == 0:
-        raise K.KernelError("Couldn't find where these edges are closest")
-    out = []
-    for i, e in ((1, ea), (2, eb)):
-        try:
-            t = d.ParOnEdgeS1(1) if i == 1 else d.ParOnEdgeS2(1)
-        except Exception:                      # the closest point is an end vertex
-            ad0 = BRepAdaptor_Curve(e)
-            q = d.PointOnShape1(1) if i == 1 else d.PointOnShape2(1)
-            t = min((ad0.FirstParameter(), ad0.LastParameter()), key=lambda u: ad0.Value(u).Distance(q))
-        ad = BRepAdaptor_Curve(e)
-        pnt, v = gp_Pnt(), gp_Vec()
-        ad.D1(t, pnt, v)
-        w = np.array([v.X(), v.Y(), v.Z()])
-        out.append(w / np.linalg.norm(w))
-    return out
+    return K.tangents_at_closest(ea, eb)
 
 
-def _gprops(kind, shape):
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    g = GProp_GProps()
-    if kind == "part" and K.solids(shape):
-        BRepGProp.VolumeProperties_s(shape, g)
-    elif kind in ("face", "region", "part"):
-        BRepGProp.SurfaceProperties_s(shape, g)
-    else:
-        BRepGProp.LinearProperties_s(shape, g)
-    return g
+def _inertia(kind, shape, o, d):
+    """Moment of inertia (unit density) about the axis through o along d: of a part's volume, else of the faces or
+    the edges picked."""
+    dim = 3 if kind == "part" and K.solids(shape) else 2 if kind in ("face", "region", "part") else 1
+    return K.moment_of_inertia(shape, o, d, dim)
 
 
 # --------------------------------------------------------------------------- the value
@@ -509,11 +438,9 @@ def measure(state, p):
             lo, hi = np.minimum(lo, a), np.maximum(hi, b)
         return float((hi - lo)[i]), None
     if mtype == "inertia":
-        from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
         o, axes = _frame(state, p)
-        ax = gp_Ax1(gp_Pnt(*map(float, o)), gp_Dir(*map(float, axes[i])))
         dens = float(p.get("density", 1.0) or 0) / 1000.0              # g/cm³ → g/mm³
-        return sum(_gprops(k, s).MomentOfInertia(ax) for k, s in items) * dens, None
+        return sum(_inertia(k, s, o, axes[i]) for k, s in items) * dens, None
     raise K.KernelError(f"Unknown measurement '{mtype}'")
 
 
@@ -538,10 +465,8 @@ def _ray(state, p, items):
         dists = sorted(t for k, s in items if k in ("face", "region", "part", "plane") for t in _ray_hits(s, o, d))
     if not dists:
         # no hit: where the targets come closest to the ray's line
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-        from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
         from . import measure as M
-        line = BRepBuilderAPI_MakeEdge(gp_Lin(gp_Pnt(*map(float, o)), gp_Dir(*map(float, d))), -BIG, BIG).Edge()
+        line = K.line_edge(o, d, -BIG, BIG)
         best = min((M._min_dist(s, line) for _k, s in items), key=lambda m: m[0] if m else 1e18)
         if best is None:
             raise K.KernelError("The ray doesn't reach the targets")

@@ -28,7 +28,6 @@ OCP_IMPORTS = {
     "api.py",
     "body_options.py",
     "frames.py",
-    "measure_value.py",
     "more_features.py",
     "plugin_examples/gridfinity.py",
     "plugin_examples/laser_box.py",
@@ -47,7 +46,6 @@ SHAPE_METHODS = {
 SHAPE_METHOD_CALLS = {
     "body_options.py": 2,
     "frames.py": 19,
-    "measure_value.py": 1,
     "more_features.py": 11,
     "plugin_examples/lighten.py": 1,
 }
