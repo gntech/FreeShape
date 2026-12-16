@@ -27,7 +27,7 @@ import numpy as np
 import springrep as sr
 
 from .types import (  # noqa: F401  (shared by every backend)
-    KernelError, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
+    KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
     MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
 
 EDGE_ANGLE = 0.1
@@ -159,6 +159,16 @@ class _Seg:
         c, r, a0, sw = self.data
         return _Seg("arc", (c, r, a0 + sw, -sw), self.end, self.start, self.name)
 
+    def leaving(self):
+        """(direction angle in [0, 2π), signed curvature) as the segment leaves its start: tangent arms are told
+        apart by which way they turn."""
+        if self.kind == "line":
+            (ax, ay), (bx, by) = self.data
+            return math.atan2(by - ay, bx - ax) % math.tau, 0.0
+        _c, r, a0, sw = self.data
+        heading = a0 + (math.pi / 2 if sw > 0 else -math.pi / 2)
+        return heading % math.tau, (1.0 if sw > 0 else -1.0) / r
+
     def tuple(self):
         if self.kind == "line":
             return ("line", self.data[0], self.data[1], self.name)
@@ -166,41 +176,95 @@ class _Seg:
         return ("arc", c, r, a0, sw, self.name)
 
 
-def _sketch_loops(curves):
-    """The closed loops the sketch curves make, each a list of region segment tuples (open chains are left out)."""
-    loops, open_ = [], []
+def _sketch_curves(curves):
+    """(closed circles as loops, open segments) of the sketch; NotSupported for curves this backend can't sweep."""
+    circles, segs = [], []
     for i, c in enumerate(curves):
-        name = f"c{i}"
+        name = str(c.get("id", f"c{i}"))
         t = c.get("type")
         if t == "line":
             a, b = tuple(map(float, c["p1"])), tuple(map(float, c["p2"]))
             if math.dist(a, b) > 1e-7:
-                open_.append(_Seg("line", (a, b), a, b, name))
+                segs.append(_Seg("line", (a, b), a, b, name))
         elif t == "circle":
             if c["r"] > 1e-7:
-                loops.append([("circle", tuple(map(float, c["c"])), float(c["r"]), name)])
+                circles.append([("circle", tuple(map(float, c["c"])), float(c["r"]), name)])
         elif t == "arc":
             p1, pm, p2 = (tuple(map(float, c[k])) for k in ("p1", "pm", "p2"))
             arc = _arc_through(p1, pm, p2)
             if arc is not None:
-                open_.append(_Seg("arc", arc, p1, p2, name))
-        # splines, ellipses and text are not supported by this backend yet: left out
-    scale = max([abs(x) for s in open_ for x in (*s.start, *s.end)] + [1.0])
+                segs.append(_Seg("arc", arc, p1, p2, name))
+        else:
+            raise NotSupported(f"springrep backend: {t} curves in sketches aren't supported yet")
+    return circles, segs
+
+
+def _sketch_loops(curves):
+    """The loops bounding the faces the sketch's curves enclose, each a list of region segment tuples running
+    counter-clockwise: the bounded faces of the planar graph whose nodes are the curves' ends. (Curves that cross
+    inside themselves aren't split here: the region booleans in sketch_regions sort out loops that overlap.)"""
+    circles, segs = _sketch_curves(curves)
+    scale = max([abs(x) for s in segs for x in (*s.start, *s.end)] + [1.0])
     tol = 1e-6 * scale
-    near = lambda p, q: math.dist(p, q) < tol                                   # noqa: E731
-    while open_:
-        chain = [open_.pop(0)]
-        while not near(chain[-1].end, chain[0].start):
-            nxt = next((k for k, s in enumerate(open_) if near(s.start, chain[-1].end) or near(s.end, chain[-1].end)),
-                       None)
-            if nxt is None:
-                chain = None
-                break
-            s = open_.pop(nxt)
-            chain.append(s if near(s.start, chain[-1].end) else s.reversed())
-        if chain:
-            loops.append([s.tuple() for s in chain])
-    return loops
+    nodes: list = []
+
+    def node(p):
+        for k, q in enumerate(nodes):
+            if math.dist(p, q) < tol:
+                return k
+        nodes.append(p)
+        return len(nodes) - 1
+    ends = [(node(s.start), node(s.end)) for s in segs]
+    alive = {k for k, (a, b) in enumerate(ends) if a != b}
+    while True:                                          # chains that lead nowhere bound nothing
+        degree: dict = {}
+        for k in alive:
+            for n in ends[k]:
+                degree[n] = degree.get(n, 0) + 1
+        dead = {k for k in alive if any(degree[n] < 2 for n in ends[k])}
+        if not dead:
+            break
+        alive -= dead
+    # half-edges: (segment, forward); round each node, in counter-clockwise order of leaving
+    arms: dict = {}
+    for k in alive:
+        for fwd in (True, False):
+            s = segs[k] if fwd else segs[k].reversed()
+            a = ends[k][0] if fwd else ends[k][1]
+            ang, curv = s.leaving()
+            arms.setdefault(a, []).append((round(ang, 9), curv, k, fwd))
+    for a in arms:
+        arms[a].sort()
+    where = {(k, fwd): (a, i) for a, lst in arms.items() for i, (_x, _y, k, fwd) in enumerate(lst)}
+    loops, seen = [], set()
+    for h in where:
+        if h in seen:
+            continue
+        cycle, cur = [], h
+        while cur not in seen:
+            seen.add(cur)
+            cycle.append(cur)
+            k, fwd = cur
+            v = ends[k][1] if fwd else ends[k][0]
+            _a, i = where[(k, not fwd)]                  # the way back, round the node it ends at
+            lst = arms[v]
+            _x, _y, k2, f2 = lst[(i - 1) % len(lst)]     # the next arm clockwise: the face on our left
+            cur = (k2, f2)
+        if cur != h:
+            continue                                     # (can't happen on a pruned graph; be safe)
+        loop = [(segs[k] if fwd else segs[k].reversed()).tuple() for k, fwd in cycle]
+        if _loop_area(loop) > tol * tol:                 # bounded faces run counter-clockwise; the outside doesn't
+            loops.append(loop)
+    return circles + loops
+
+
+def _loop_area(loop) -> float:
+    ts, w = (_GL_X + 1) / 2, _GL_W / 2
+    a = 0.0
+    for s in loop:
+        p, d = _seg_points(s, ts)
+        a += 0.5 * float(np.sum(w * (p[:, 0] * d[:, 1] - p[:, 1] * d[:, 0])))
+    return a
 
 
 @_k

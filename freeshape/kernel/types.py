@@ -14,6 +14,10 @@ class KernelError(Exception):
     """A geometry operation failed (shown to the user as a red feature)."""
 
 
+class NotSupported(KernelError):
+    """The geometry backend in use can't do this (yet): a red feature that says so, not a crash."""
+
+
 @dataclass
 class Plane:
     """A sketch / datum plane: origin plus orthonormal x, y, normal axes."""

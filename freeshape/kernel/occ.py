@@ -12,7 +12,7 @@ import math
 import numpy as np
 
 from .types import (  # noqa: F401  (shared by every backend)
-    KernelError, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
+    KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
     MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
 from OCP.gp import gp_Pnt, gp_Vec, gp_Dir, gp_Ax1, gp_Ax2, gp_Ax3, gp_Pln, gp_Circ, gp_Trsf
 from OCP.BRepBuilderAPI import (

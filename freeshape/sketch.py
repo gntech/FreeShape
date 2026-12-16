@@ -410,11 +410,13 @@ class Sketch:
         return self._text_place(e, box)
 
     def curves(self) -> list[dict]:
-        """Non-construction geometry in the format kernel.sketch_regions expects."""
+        """Non-construction geometry in the format kernel.sketch_regions expects, each curve with its entity's "id" (a
+        kernel that names faces after the curves they came from uses it)."""
         out = []
         for eid, e in self.entities.items():
             if e.get("construction"):
                 continue
+            n0 = len(out)
             if e["type"] == "line":
                 out.append({"type": "line", "p1": self.points[e["p1"]], "p2": self.points[e["p2"]]})
             elif e["type"] == "circle":
@@ -441,6 +443,8 @@ class Sketch:
             elif e["type"] == "text":
                 out.append({"type": "text", "key": list(self._text_key(e)), "p": self.points[e["p"]],
                             "angle": float(e.get("angle", 0.0))})
+            if len(out) > n0:
+                out[-1]["id"] = eid
         return out
 
     def lines(self):

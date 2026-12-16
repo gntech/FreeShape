@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from freeshape.kernel import interface
-from freeshape.kernel.types import KernelError, Plane, Mesh, SHAPE_TAGS, std_plane
+from freeshape.kernel.types import KernelError, NotSupported, Plane, Mesh, SHAPE_TAGS, std_plane
 
 
 def _backend(name):
@@ -171,6 +171,40 @@ def test_sketch_regions(kb):
     (half,) = kb.sketch_regions(TOP, d)
     assert kb.area_centroid(half)[0] == pytest.approx(math.pi / 2)
     assert kb.sketch_regions(TOP, [{"type": "line", "p1": (0, 0), "p2": (1, 0)}]) == []
+
+
+def areas(kb, regions):
+    return sorted(round(kb.area_centroid(f)[0], 6) for f in regions)
+
+
+def test_sketch_regions_sharing_edges(kb):
+    # a rectangle with a half disc on its right side: the side is one line, bounding both
+    shared = rect(0, 0, 4, 2) + [{"type": "arc", "p1": (4, 0), "pm": (5, 1), "p2": (4, 2)}]
+    assert areas(kb, kb.sketch_regions(TOP, shared)) == sorted([8.0, round(math.pi / 2, 6)])
+    # four cells of a grid: a rectangle split by a line across it each way, every crossing a curve's end
+    grid = [{"type": "line", "p1": a, "p2": b} for a, b in [
+        ((0, 0), (1, 0)), ((1, 0), (2, 0)), ((2, 0), (2, 1)), ((2, 1), (2, 2)), ((2, 2), (1, 2)), ((1, 2), (0, 2)),
+        ((0, 2), (0, 1)), ((0, 1), (0, 0)), ((1, 0), (1, 1)), ((1, 1), (1, 2)), ((0, 1), (1, 1)), ((1, 1), (2, 1))]]
+    assert areas(kb, kb.sketch_regions(TOP, grid)) == [1.0] * 4
+    # and a line hanging off it bounds nothing
+    assert len(kb.sketch_regions(TOP, grid + [{"type": "line", "p1": (2, 2), "p2": (3, 3)}])) == 4
+
+
+def test_sketch_slot(kb):
+    # two lines and two half circles meeting tangentially
+    slot = [{"type": "line", "p1": (0, -1), "p2": (4, -1)}, {"type": "arc", "p1": (4, -1), "pm": (5, 0), "p2": (4, 1)},
+            {"type": "line", "p1": (4, 1), "p2": (0, 1)}, {"type": "arc", "p1": (0, 1), "pm": (-1, 0), "p2": (0, -1)}]
+    (r,) = kb.sketch_regions(TOP, slot)
+    assert kb.area_centroid(r)[0] == pytest.approx(8 + math.pi)
+    assert kb.volume(kb.extrude([r], (0, 0, 1), 2.0)) == pytest.approx(2 * (8 + math.pi), rel=1e-9)
+
+
+def test_sketch_curves_a_backend_cant_use_say_so(kb):
+    spline = {"type": "spline", "pts": [(0, 0), (1, 1), (2, 0)], "closed": False, "poles": False, "weights": None}
+    try:
+        kb.sketch_regions(TOP, rect(0, 0, 4, 2) + [spline])
+    except NotSupported:
+        pass                                     # a backend may not do splines; it must say so, not drop them
 
 
 def test_extrude(kb):
