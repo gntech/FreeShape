@@ -14,9 +14,7 @@ from freeshape.interference import overlaps  # noqa: E402
 
 
 def _box(x, y, z, dx, dy, dz):
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    from OCP.gp import gp_Pnt
-    return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), dx, dy, dz).Shape()
+    return K.box(dx, dy, dz, (x, y, z))
 
 
 def test_overlaps_finds_each_overlapping_pair_and_its_volume():
