@@ -289,7 +289,7 @@ def _named_candidates(state, ref, kind):
     for pid in pids:
         shape = state.parts[pid].shape
         rec = state.names.get(pid)
-        if rec is None or not rec.shape.IsSame(shape):
+        if rec is None or not K.same(rec.shape, shape):
             rec = naming.lookup(shape)
         if rec is None:
             continue
@@ -328,7 +328,7 @@ def resolve_pieces(state, ref, kind):
     tol = 1e-6 * (1.0 + float(np.linalg.norm(np.subtract(*K.bbox(state.parts[best[0]].shape)))))
     out = [best]
     for pid, e in same:
-        if e.IsSame(best[1]):
+        if K.same(e, best[1]):
             continue
         b = K.edge_info(e)
         if a["type"] != b["type"]:
@@ -493,10 +493,8 @@ def resolve_sketch_curve(state: ModelState, ref):
         raise K.KernelError("A measured sketch curve no longer exists")
     e = sr.sketch.entities[ref["entity"]]
     if e["type"] == "point":
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-        from OCP.gp import gp_Pnt
         p = sr.plane.to_world(*sr.sketch.points[e["p"]])
-        return "vertex", BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(x) for x in p])).Vertex()
+        return "vertex", K.vertex_at(p)
     tmp = Sketch.from_dict(sr.sketch.to_dict())
     tmp.entities = {ref["entity"]: dict(e, construction=False)}
     edges = K.make_sketch_edges(sr.plane, tmp.curves())
@@ -504,13 +502,7 @@ def resolve_sketch_curve(state: ModelState, ref):
         raise K.KernelError("Couldn't make an edge from this sketch curve")
     if len(edges) == 1:
         return "edge", edges[0]
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
-    comp, b = TopoDS_Compound(), BRep_Builder()
-    b.MakeCompound(comp)
-    for x in edges:
-        b.Add(comp, x)
-    return "edge", comp
+    return "edge", K.compound(edges)
 
 
 def resolve_point(state: ModelState, ref) -> np.ndarray:
@@ -571,9 +563,9 @@ def plane_role(kind, ref):
     if kind == "plane":
         return "plane"
     if kind == "face":
-        return "plane" if ref.get("type") == int(K.GeomAbs_Plane) else "surface"
+        return "plane" if ref.get("type") == K.SURFACE_CODE["plane"] else "surface"
     if kind == "edge":
-        return "line" if ref.get("type") == int(K.GeomAbs_Line) else "curve"
+        return "line" if ref.get("type") == K.CURVE_CODE["line"] else "curve"
     return "?"
 
 
@@ -662,7 +654,7 @@ def build_plane(state, p):
         _, eref = one(("line", "curve"), "an edge")[0]
         pt = resolve_point(state, one("point", "a vertex")[0][1])
         _, e = resolve(state, eref, "edge")
-        if typ == "point_normal" and eref.get("type") == int(K.GeomAbs_Line):
+        if typ == "point_normal" and eref.get("type") == K.CURVE_CODE["line"]:
             n = np.array(K.edge_info(e)["d"], float)          # perpendicular to a straight edge, through the point
             return done(_frame(pt, n))
         on, n = K.edge_closest(e, pt)                          # perpendicular to the curve where the point lies on it
@@ -778,8 +770,6 @@ def _joined(faces_):
 def region_outers(sk, plane, regions):
     """For each region face: the sorted ids of the sketch curves its outer boundary runs along, or None when an
     edge of it can't be put down to one curve (text outlines, say)."""
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepTools import BRepTools
     from .naming import CurveLocator
     loc = CurveLocator(sk)
     if not loc.owners or not regions:
@@ -787,10 +777,8 @@ def region_outers(sk, plane, regions):
     out = []
     for face in regions:
         ids = set()
-        for e in K.edges(BRepTools.OuterWire_s(face)):
-            ad = BRepAdaptor_Curve(e)
-            mid = ad.Value((ad.FirstParameter() + ad.LastParameter()) / 2)
-            cid = loc.find(plane.to_local(np.array([mid.X(), mid.Y(), mid.Z()])))
+        for e in K.edges(K.outer_wire(face)):
+            cid = loc.find(plane.to_local(K.edge_midpoint(e)))
             if cid is None:
                 ids = None
                 break
@@ -911,7 +899,7 @@ def region_ref(state_or_result, sketch_fid, face):
         sr = sr.sketches.get(sketch_fid)
     info = None
     if sr is not None:
-        info = next((dict(i) for f, i in zip(sr.regions, sr.region_info) if f.IsSame(face)), None)
+        info = next((dict(i) for f, i in zip(sr.regions, sr.region_info) if K.same(f, face)), None)
     ref = {"sketch": sketch_fid, **(info or region_signature(face))}
     if sr is not None and sr.bb is not None:
         ref["bb"] = [list(map(float, sr.bb[0])), list(map(float, sr.bb[1]))]
@@ -1312,14 +1300,14 @@ def run_extrude(state, f):
             side2 = None
         if same_side:
             # both start at the sketch and go the same way, so the one that goes further holds the other
-            solid = all(f.ShapeType() == 4 for f in profs)
+            solid = all(K.shape_type(f) == "face" for f in profs)
             size = (lambda b: K.volume(b)) if solid else (lambda b: K.mass_props(b)["area"])
             near, far = sorted((one_side(direction, *side1), one_side(direction, *side2)), key=size)
             if size(far) - size(near) <= 1e-9 * max(size(far), 1.0):
                 raise K.KernelError("Both ends are in the same place — the second end has to stop short of the "
                                     "first (or turn its arrow round)")
             body = K.cut(far, near)
-            if body is None or (all(f.ShapeType() == 4 for f in profs) and K.volume(body) <= 1e-9):
+            if body is None or (all(K.shape_type(f) == "face" for f in profs) and K.volume(body) <= 1e-9):
                 raise K.KernelError("Nothing is left between the two ends")
             return body
         plain = not (a1 or a2) and end not in UP_TO and (side2 is None or side2[0] in ("blind", "through"))
@@ -1340,7 +1328,7 @@ def run_extrude(state, f):
                 body = K.cut(body, K.extrude(profs, direction, start))
             elif start < 0:
                 body = K.combine([body, K.extrude(profs, -direction, -start)])
-            if body is None or (all(f.ShapeType() == 4 for f in profs) and K.volume(body) <= 1e-9):
+            if body is None or (all(K.shape_type(f) == "face" for f in profs) and K.volume(body) <= 1e-9):
                 raise K.KernelError("The second end is past the first end — make it stop short by less")
             return body
         if side2 is not None:
@@ -1401,7 +1389,7 @@ def _sweep_up_to(state, p, face, kind, how):
     end = p.get("end")
     target = p.get("up_to") or {}
     offset = float(p.get("offset", 0.0) or 0.0)
-    sheet = face.ShapeType() != 4             # a curve (wire) making a surface, not a face making a solid
+    sheet = K.shape_type(face) != "face"             # a curve (wire) making a surface, not a face making a solid
     start = _first_point(face) if sheet else K.interior_point(face)     # a point on the profile
     size = _model_size(state, [face]) * 2 + 10
 
@@ -1479,7 +1467,7 @@ def up_to_side(state, ftype, p, which=1) -> int:
         profs = BO.profiles(state, p, _profiles(state, p))
         if not profs:
             return 0
-        solid_profs = [f for f in profs if f.ShapeType() == 4]
+        solid_profs = [f for f in profs if K.shape_type(f) == "face"]
 
         def target_point():
             if end == "up_to_vertex" and target.get("kind") == "vertex":
@@ -1603,7 +1591,7 @@ def _group_by_part(state, refs, kind, lost=None):
             continue
         for pid, sub in pieces:
             got = groups.setdefault(pid, [])
-            if not any(sub.IsSame(x) for x in got):
+            if not any(K.same(sub, x) for x in got):
                 got.append(sub)
     return groups
 
@@ -1684,7 +1672,7 @@ def _fillet_into_corner(state, pid, es, r, r2):
     OpenCascade blends the corner. Fillet 1 and Fillet 2 stay separate features. None if that doesn't apply."""
     rec = state.blends.get(pid)
     part = state.parts[pid]
-    if rec is None or not rec["result"].IsSame(part.shape):
+    if rec is None or not K.same(rec["result"], part.shape):
         return None                         # something else has changed the part since that fillet
     mapped = K.edges_on(rec["base"], es)
     if mapped is None:
@@ -2680,10 +2668,9 @@ def _path_wire(state, refs):
             edges.append(region_edge(state, r))
         elif r.get("kind") == "outline":
             # the boundary of a region / flat face (its outer loop here; body_options takes the holes too)
-            from OCP.BRepTools import BRepTools
             if len(refs) == 1:
-                return BRepTools.OuterWire_s(outline_face(state, r))
-            edges += K.edges(BRepTools.OuterWire_s(outline_face(state, r)))
+                return K.outer_wire(outline_face(state, r))
+            edges += K.edges(K.outer_wire(outline_face(state, r)))
     return K.make_wire(edges)
 
 
@@ -2744,9 +2731,7 @@ LOFT_CONDITIONS = [("none", "Default"), ("normal", "Normal to profile")]
 
 
 def _loft_point(state, ref):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    q = resolve_point(state, ref)
-    return BRepBuilderAPI_MakeVertex(K._pnt(q)).Vertex()
+    return K.vertex_at(resolve_point(state, ref))
 
 
 def _section_centre(sec):
@@ -2763,10 +2748,10 @@ def _with_end_conditions(p, sections, normals):
         if p.get(which + "_cond", "none") != "normal" or len(sections) < 2:
             continue
         sec, n = sections[idx], normals[idx]
-        if sec.ShapeType() == K.TopAbs_VERTEX:
+        if K.shape_type(sec) == "vertex":
             raise K.KernelError("A point profile has no normal — use Default at that end")
         if n is None:
-            pl = K.planar_face_plane(K.BRepBuilderAPI_MakeFace(K._caster("Wire")(sec), True).Face())
+            pl = K.planar_face_plane(K.face_from_wire(sec))
             if pl is None:
                 raise K.KernelError("“Normal to profile” needs a flat profile at that end")
             n = np.asarray(pl.normal, float)
@@ -2778,7 +2763,7 @@ def _with_end_conditions(p, sections, normals):
         m = float(p.get(which + "_mag", 1.0) or 0.0)
         if m <= 0:
             continue
-        copy_ = K._caster("Wire")(K.translate(sec, n * reach * 0.1 * min(m, 5.0)))
+        copy_ = K.as_wire(K.translate(sec, n * reach * 0.1 * min(m, 5.0)))
         if which == "start":
             out.insert(1, copy_)
         else:
@@ -2788,7 +2773,6 @@ def _with_end_conditions(p, sections, normals):
 
 def run_loft(state, f):
     from . import body_options as BO
-    from OCP.BRepTools import BRepTools
     p = f["params"]
     profs, normals = [], []                           # faces (regions / faces), wires (curves) or vertices (points)
     for item in p.get("profiles", []):
@@ -2807,18 +2791,18 @@ def run_loft(state, f):
     c = BO.creation(p)
     path = _path_wire(state, p["path"]) if p.get("path") else None
     ruled = p.get("ruled", False)
-    points = any(x.ShapeType() == K.TopAbs_VERTEX for x in profs)
+    points = any(K.shape_type(x) == "vertex" for x in profs)
     conds = any(p.get(k, "none") != "none" for k in ("start_cond", "end_cond"))
     if (points or conds) and path is not None:
         raise K.KernelError("Points and start / end conditions don't go with a path — clear the path")
-    wires = [BRepTools.OuterWire_s(x) if x.ShapeType() == 4 else x for x in profs]
+    wires = [K.outer_wire(x) if K.shape_type(x) == "face" else x for x in profs]
     for i, x in enumerate(profs):
-        if x.ShapeType() == 4 and normals[i] is None:
+        if K.shape_type(x) == "face" and normals[i] is None:
             pl = K.planar_face_plane(x)
             normals[i] = np.asarray(pl.normal, float) if pl is not None else None
     if conds:
         wires = _with_end_conditions(p, wires, normals)
-    if c == "solid" and path is None and not points and not conds and all(x.ShapeType() == 4 for x in profs):
+    if c == "solid" and path is None and not points and not conds and all(K.shape_type(x) == "face" for x in profs):
         body = K.loft(profs, ruled)                       # as before
     elif c == "solid":
         body = K.loft_wires(wires, True, ruled, path)
@@ -2889,11 +2873,10 @@ def split_tool_shape(state, tool, around, size, trim=False):
         if ref.get("kind") != "sketch_chain":
             raise K.KernelError("To split along a curve, pick a sketch curve (it is pushed out both ways "
                                 "into a cutting surface)")
-        from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
         wire = _path_wire(state, [ref])
         n = np.asarray(state.sketches[ref["sketch"]].plane.normal, float)
         wire = K.translate(wire, -n * size)
-        return BRepPrimAPI_MakePrism(wire, K._vec(n * 2 * size)).Shape()
+        return K.prism(wire, n * 2 * size)
     raise K.KernelError("Pick planes, faces or sketch curves to split with")
 
 
@@ -3069,11 +3052,9 @@ def move_function(state, p):
 def _rigid_matrix(move):
     """The 4x4 rigid motion a shape function makes (found by moving four points through it), or None if it isn't
     one (a scale)."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.gp import gp_Pnt
     got = []
     for q in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)):
-        pts = K.vertex_points(move(BRepBuilderAPI_MakeVertex(gp_Pnt(*q)).Vertex()))
+        pts = K.vertex_points(move(K.vertex_at(q)))
         if len(pts) != 1:
             return None
         got.append(np.asarray(pts[0], float))
@@ -3413,7 +3394,7 @@ def default_params(ftype: str, state: ModelState | None = None) -> dict:
 
 def _matched_faces(src_shape, src_faces, dst_shape):
     """Faces of dst_shape that are the given faces of src_shape — unchanged, or trimmed by a later feature."""
-    if src_shape.IsSame(dst_shape):
+    if K.same(src_shape, dst_shape):
         return set(src_faces)
     fake = Part("x", "x", src_shape, DEFAULT_COLOR, {i: (1, 1, 1) for i in src_faces})
     return set((carry_face_colors(fake, dst_shape) or {}).keys())
@@ -3428,7 +3409,7 @@ def feature_new_faces(before: ModelState, after: ModelState):
         if old is None:
             out[pid] = set(range(n))
             continue
-        if old.shape.IsSame(part.shape):
+        if K.same(old.shape, part.shape):
             continue
         existing = _matched_faces(old.shape, range(len(K.faces(old.shape))), part.shape)
         new = set(range(n)) - existing

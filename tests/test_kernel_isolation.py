@@ -27,7 +27,6 @@ KERNEL_DIRS = {"kernel"}
 OCP_IMPORTS = {
     "api.py",
     "body_options.py",
-    "features.py",
     "frames.py",
     "measure_value.py",
     "more_features.py",
@@ -48,7 +47,6 @@ SHAPE_METHODS = {
 # How many such calls each file may still make
 SHAPE_METHOD_CALLS = {
     "body_options.py": 2,
-    "features.py": 17,
     "frames.py": 19,
     "measure_value.py": 1,
     "more_features.py": 11,
@@ -64,7 +62,6 @@ KERNEL_OCP_NAME = re.compile(r"^(gp_|Geom|TopAbs|TopTools|TopoDS|TopExp|TopLoc|B
 KERNEL_OCP_NAMES = {
     "api.py": 9,
     "body_options.py": 17,
-    "features.py": 10,
     "plugin_examples/laser_box.py": 1,
     "plugin_examples/lighten.py": 1,
     "sheetmetal.py": 7,
