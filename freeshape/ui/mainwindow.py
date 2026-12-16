@@ -1677,7 +1677,7 @@ class MainWindow(QMainWindow):
         base = getattr(self.dialog, "base_state", None)
         if base is not None:
             self.viewport.see_through = {pid for pid, pt in st.parts.items()
-                                         if pid not in base.parts or not pt.shape.IsSame(base.parts[pid].shape)}
+                                         if pid not in base.parts or not K.same(pt.shape, base.parts[pid].shape)}
             # the parts before it that it changes or removes: the Preview slider fades them out towards After (#94)
             self.viewport.replaced = {pid for pid in base.parts
                                       if pid not in st.parts or pid in self.viewport.see_through}
@@ -3299,7 +3299,7 @@ class MainWindow(QMainWindow):
             edge = K.edges(shape)[pk.key[1]]
             all_faces = K.faces(shape)
             wanted = {i for i, f in enumerate(all_faces)
-                      if any(f.IsSame(g) for g in K._faces_at_edge(shape, edge))}
+                      if any(K.same(f, g) for g in K._faces_at_edge(shape, edge))}
         else:
             return None
         found = None
@@ -3486,9 +3486,6 @@ class MainWindow(QMainWindow):
         """Put the areas of sketch fid that contain these points (world) into the dialog's box for sketch areas:
         the areas picked inside the sketch before Extrude / Revolve / Sweep (#121). False if none of them was
         found (then all the sketch's areas are used, as before)."""
-        from OCP.BRepClass import BRepClass_FaceClassifier
-        from OCP.TopAbs import TopAbs_IN
-        from OCP.gp import gp_Pnt
         d = self.dialog
         fld = getattr(d, "active_field", None) if d is not None else None
         sr = self.doc.state.sketches.get(fid)
@@ -3496,13 +3493,8 @@ class MainWindow(QMainWindow):
             return False
         found = []
         for q in points:
-            p = gp_Pnt(*(float(v) for v in q))
             for i, face in enumerate(sr.regions):
-                try:
-                    inside = BRepClass_FaceClassifier(face, p, 1e-6).State() == TopAbs_IN
-                except Exception:
-                    inside = False
-                if inside and i not in found:
+                if K.point_in_face(face, q, 1e-6) and i not in found:
                     found.append(i)
                     break
         for i in found:
@@ -4029,8 +4021,7 @@ class MainWindow(QMainWindow):
             if pk.kind in ("sketch_point", "sketch_line"):
                 shp = self._sub(pk)
                 if shp is not None:
-                    from OCP.TopAbs import TopAbs_VERTEX
-                    items.append(("vertex" if shp.ShapeType() == TopAbs_VERTEX else "edge", shp))
+                    items.append(("vertex" if K.shape_type(shp) == "vertex" else "edge", shp))
                     names.append(None)
             elif pk.kind in ("face", "edge", "part", "vertex"):
                 items.append((pk.kind, self._sub(pk)))

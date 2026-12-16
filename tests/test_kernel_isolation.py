@@ -36,7 +36,6 @@ OCP_IMPORTS = {
     "selection_tools.py",
     "sheetmetal.py",
     "stdparts.py",
-    "ui/mainwindow.py",
 }
 
 # TopoDS_Shape's methods: code calling these on a shape assumes the shape is OpenCascade's
@@ -58,7 +57,6 @@ SHAPE_METHOD_CALLS = {
     "measure_value.py": 1,
     "more_features.py": 11,
     "plugin_examples/lighten.py": 1,
-    "ui/mainwindow.py": 3,
     "ui/viewport.py": 2,
 }
 
