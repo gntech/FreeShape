@@ -2332,3 +2332,152 @@ def _face_mesh(face: Sub, lin_defl) -> Mesh:
                 [(0, len(t))],
                 [np.array(b.edge_points(e, float(lin_defl), EDGE_ANGLE), np.float32).reshape(-1, 3) for e in es],
                 vertex_points(face).astype(np.float32), [list(range(len(es)))])
+
+
+# ---------------------------------------------------------------------------------------------------- smaller queries and makers
+TOPOLOGY_KINDS = ("VERTEX", "EDGE", "WIRE", "FACE", "SHELL", "SOLID")
+
+
+def edge_geometry(edge) -> dict:
+    """{"type": "line", "p", "d"}, {"type": "circle", "p", "d", "r"} or {"type": "other"}."""
+    i = edge_info(edge)
+    if i["type"] == CURVE_CODE["line"]:
+        return {"type": "line", "p": np.array(i["p0"], float), "d": np.array(i["d"], float)}
+    if i["type"] == CURVE_CODE["circle"]:
+        return {"type": "circle", "p": np.array(i["center"], float), "d": np.array(i["axis"], float),
+                "r": float(i["r"])}
+    return {"type": "other"}
+
+
+def fillet_specs(shape, specs):
+    """Round several edges at once, each with its own radius: specs = [(edge, radius, radius2 or None)]. The
+    result, or None if it doesn't work. (springrep rounds edges of one radius together: several radii, or a
+    radius that varies, aren't supported yet.)"""
+    radii = {float(r) for _e, r, _r2 in specs}
+    if any(r2 is not None for _e, _r, r2 in specs) or len(radii) != 1:
+        raise NotSupported("springrep backend: rounding edges of several radii at once isn't supported yet")
+    try:
+        return fillet(shape, [e for e, _r, _r2 in specs], radii.pop())
+    except KernelError:
+        return None
+
+
+@_k
+def keep_piece_from(long_body, tool, seed):
+    """Cut `long_body` (a profile swept too far) with `tool` and keep the piece that contains `seed` (a point
+    just past the profile): the sweep up to where it first meets the tool."""
+    rest = cut(long_body, tool)
+    if abs(volume(rest) - volume(long_body)) < 1e-9 * max(1.0, abs(volume(long_body))):
+        raise KernelError("It never reaches that — check the direction (click the arrow to flip it) or pick another")
+    for sol in solids(rest):
+        if point_in_solid(sol, seed):
+            return sol
+    raise KernelError("Couldn't find where the extrude meets that")
+
+
+def topology_counts(shape) -> dict:
+    """How many distinct vertices, edges, wires, faces, shells and solids a shape has (shared ones once)."""
+    if isinstance(shape, Body):
+        b = shape.b
+        n_sol = len(b.solid_ids())
+        return {"VERTEX": len(b.vertex_ids()), "EDGE": len(b.edge_ids()),
+                "WIRE": sum(len(b.face_loops(f)) for f in b.face_ids()), "FACE": len(b.face_ids()),
+                "SHELL": n_sol, "SOLID": n_sol}
+    return {"VERTEX": len(vertex_points(shape)), "EDGE": len(edges(shape)),
+            "WIRE": len(explore(shape, "wire")) if shape_type(shape) in ("face", "wire", "compound") else 0,
+            "FACE": len(faces(shape)), "SHELL": 0, "SOLID": 0}
+
+
+def rotate_point(q, axis_p, axis_d, angle_deg):
+    """A point turned about an axis (right-hand rule)."""
+    M = rotation(axis_p, axis_d, math.radians(angle_deg))
+    return M[:3, :3] @ np.asarray(q, float) + M[:3, 3]
+
+
+def box_between(lo, hi):
+    """The box with opposite corners lo and hi."""
+    lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
+    return box(*(hi - lo), corner=lo)
+
+
+@_k
+def circle_face(centre, normal, xdir, radius):
+    """A flat round face about `centre` in the plane square to `normal` (xdir: where its seam starts)."""
+    n = np.asarray(normal, float) / np.linalg.norm(normal)
+    x = np.asarray(xdir, float)
+    x = x - (x @ n) * n
+    pl = Plane(np.asarray(centre, float), x / np.linalg.norm(x), n)
+    return SketchFace(pl, sr.Region([[("arc", (0.0, 0.0), float(radius), 0.0, math.tau, "circle")]]))
+
+
+def plane_square(plane: Plane, half):
+    """A square of a plane, 2·half across, centred on its origin."""
+    return plane_face(plane, plane.origin, half)
+
+
+def termination_plane(pl: Plane, offset=0.0, start_point=None, size=1e4):
+    n = np.asarray(pl.normal, float)
+    o = np.asarray(pl.origin, float)
+    if abs(offset) > 1e-12:
+        side = 1.0
+        if start_point is not None and float((np.asarray(start_point, float) - o) @ n) < 0:
+            side = -1.0
+        o = o + n * side * float(offset)
+    return plane_square(Plane(o, np.asarray(pl.xdir, float), n), size)
+
+
+def faces_at_edge(shape, edge):
+    """The faces either side of an edge of shape (one, for a seam)."""
+    if not (isinstance(edge, Sub) and edge.kind == "edge"):
+        return []
+    body = edge.body
+    if isinstance(shape, Body) and shape is not body:
+        return []
+    return [Sub(body, "face", f) for f in dict.fromkeys(body.b.edge_faces(edge.i))]
+
+
+def moment_of_inertia(shape, axis_p, axis_d, dim) -> float:
+    """The moment of inertia (unit density) about an axis of the shape's volume (dim 3)."""
+    if dim != 3:
+        raise NotSupported("springrep backend: moments of inertia of faces or edges aren't supported yet")
+    v, c, inertia = _body(shape).b.mass_properties()
+    d = np.asarray(axis_d, float) / np.linalg.norm(axis_d)
+    r = np.asarray(c, float) - np.asarray(axis_p, float)
+    r = r - (r @ d) * d
+    return float(d @ np.asarray(inertia, float) @ d + v * (r @ r))
+
+
+def combine(shapes):
+    """Results of moving several profiles: solids are fused into one body; anything else kept side by side."""
+    shapes = [s for s in shapes if s is not None]
+    if not shapes:
+        return None
+    if all(solids(s) for s in shapes):
+        return fuse_all(shapes)
+    return shapes[0] if len(shapes) == 1 else compound(shapes)
+
+
+def _arc_edge3(a, m, b, name="arc"):
+    """The circular arc edge from a through m to b (3D points)."""
+    a, m, b = (np.asarray(p, float) for p in (a, m, b))
+    n = np.cross(m - a, b - a)
+    if np.linalg.norm(n) < 1e-12:
+        raise KernelError("The arc's points are in line")
+    x = (b - a) / np.linalg.norm(b - a)
+    pl = Plane(a, x, n / np.linalg.norm(n))
+    arc = _arc_through(pl.to_local(a), pl.to_local(m), pl.to_local(b))
+    return SketchEdge(_Loops(pl, [[("arc", *arc, name)]]), 0, 0)
+
+
+def wire_from_segments(segments):
+    """A wire from segments in order: ("line", a, b) or ("arc", a, through, b). Points are 3D."""
+    es = [segment_edge(s[1], s[2]) if s[0] == "line" else _arc_edge3(s[1], s[2], s[3]) for s in segments]
+    return Chain(es)
+
+
+def face_edge_indices(shape, face_indices):
+    """Indices (in edges(shape) order) of the edges bounding the given faces."""
+    body = _body(shape)
+    at = {e: k for k, e in enumerate(body.b.edge_ids())}
+    fids = body.b.face_ids()
+    return {at[e] for fi in face_indices if 0 <= fi < len(fids) for e in _face_edges(body, fids[fi])}
