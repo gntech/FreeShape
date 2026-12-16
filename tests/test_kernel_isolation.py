@@ -35,7 +35,6 @@ OCP_IMPORTS = {
     "plugin_examples/laser_box.py",
     "plugin_examples/lighten.py",
     "plugin_examples/timing_pulley.py",
-    "selection_tools.py",
     "sheetmetal.py",
 }
 
@@ -68,7 +67,6 @@ KERNEL_OCP_NAMES = {
     "features.py": 10,
     "plugin_examples/laser_box.py": 1,
     "plugin_examples/lighten.py": 1,
-    "selection_tools.py": 3,
     "sheetmetal.py": 7,
     "ui/dialogs.py": 1,
 }

@@ -16,52 +16,22 @@ class Topology:
     """Which faces each edge bounds, which edges each face has, and which edges meet at each vertex."""
 
     def __init__(self, shape):
-        from OCP.TopExp import TopExp
-        TopTools_IndexedMapOfShape = K.TopTools_IndexedMapOfShape
-        from OCP.TopAbs import TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX, TopAbs_WIRE
-        from OCP.TopExp import TopExp_Explorer
         self.shape = shape
         self.faces = K.faces(shape)
         self.edges = K.edges(shape)
-        emap, vmap = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
-        TopExp.MapShapes_s(shape, TopAbs_EDGE, emap)
-        TopExp.MapShapes_s(shape, TopAbs_VERTEX, vmap)
+        self.vertices, self.face_wires, self.edge_verts = K.topology_indices(shape)
         self.face_edges: list[list[int]] = []
-        self.face_wires: list[list[list[int]]] = []
         self.edge_faces: list[list[int]] = [[] for _ in self.edges]
-        for fi, f in enumerate(self.faces):
-            wires = []
-            exp = TopExp_Explorer(f, TopAbs_WIRE)
-            while exp.More():
-                ids = []
-                ex2 = TopExp_Explorer(exp.Current(), TopAbs_EDGE)
-                while ex2.More():
-                    k = emap.FindIndex(ex2.Current()) - 1
-                    if k >= 0 and k not in ids:
-                        ids.append(k)
-                    ex2.Next()
-                wires.append(ids)
-                exp.Next()
-            self.face_wires.append(wires)
+        for fi, wires in enumerate(self.face_wires):
             es = sorted({k for w in wires for k in w})
             self.face_edges.append(es)
             for k in es:
                 if fi not in self.edge_faces[k]:
                     self.edge_faces[k].append(fi)
-        self.edge_verts: list[list[int]] = []
         self.vert_edges: dict[int, list[int]] = {}
-        for ei, e in enumerate(self.edges):
-            vs = []
-            exp = TopExp_Explorer(e, TopAbs_VERTEX)
-            while exp.More():
-                k = vmap.FindIndex(exp.Current()) - 1
-                if k >= 0 and k not in vs:
-                    vs.append(k)
-                exp.Next()
-            self.edge_verts.append(vs)
+        for ei, vs in enumerate(self.edge_verts):
             for v in vs:
                 self.vert_edges.setdefault(v, []).append(ei)
-        self.vertices = [K._as_vertex(vmap.FindKey(i)) for i in range(1, vmap.Extent() + 1)]
         self._classes = None
 
     @property
@@ -115,13 +85,7 @@ def face_edges(shape, fi: int) -> list[int]:
 
 
 def _tangent_at(edge, vertex):
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.gp import gp_Pnt, gp_Vec
-    ad = BRepAdaptor_Curve(edge)
-    p, v = gp_Pnt(), gp_Vec()
-    ad.D1(BRep_Tool.Parameter_s(vertex, edge), p, v)
-    d = np.array([v.X(), v.Y(), v.Z()])
+    d = K.tangent_at_vertex(edge, vertex)
     n = np.linalg.norm(d)
     return d / n if n > 1e-12 else None
 
@@ -151,7 +115,7 @@ def edge_loop(shape, ei: int) -> list[int]:
     t = topology(shape)
     best = None
     for fi in t.edge_faces[ei]:
-        flat = K.face_info(t.faces[fi]).get("type") == int(K.GeomAbs_Plane)
+        flat = K.face_info(t.faces[fi]).get("type") == K.SURFACE_CODE["plane"]
         for w in t.face_wires[fi]:
             if ei in w:
                 key = (0 if flat else 1, len(w))
