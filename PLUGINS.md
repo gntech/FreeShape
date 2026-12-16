@@ -183,6 +183,10 @@ that file from the app. Documents already open in a tab are used as they are, wi
 All lengths are in millimetres and all angles in degrees. Shapes are OCP (OpenCascade) shapes, so the full OCP
 library works on them too, but the functions below are the ones FreeShape promises to keep.
 
+FreeShape can run on more than one geometry kernel (see `freeshape/kernel/interface.py`). A plugin that uses only
+`freeshape.api` works on whichever is chosen. A plugin that imports OCP itself, or calls OCP methods on the shapes
+it is given, needs the OpenCascade kernel, the default; on another kernel its shapes are not OCP shapes.
+
 - **Solids:** `box(x, y, z, at=(0, 0, 0), centred=False)`, `cylinder(r, h, at, axis)`, `cone(r1, r2, h, at, axis)`,
   `sphere(r, at)`
 - **Flat profiles** (on `"Top"`, `"Front"`, `"Right"` or any `plane(...)`):
