@@ -151,6 +151,51 @@ def edges(shape):
     return [_as_edge(m.FindKey(i)) for i in range(1, m.Size() + 1)]
 
 
+def wires(shape):
+    out = []
+    exp = TopExp_Explorer(shape, TopAbs_WIRE)
+    while exp.More():
+        out.append(_as_wire(exp.Current()))
+        exp.Next()
+    return out
+
+
+def topology_indices(shape):
+    """How a shape's faces, edges and vertices connect, by index into faces(shape), edges(shape) and the vertex
+    list returned: (vertices, face_wires, edge_verts) where face_wires[f] lists each wire of face f as the edges
+    round it, and edge_verts[e] the vertices at edge e's ends."""
+    emap, vmap = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, emap)
+    TopExp.MapShapes_s(shape, TopAbs_VERTEX, vmap)
+    face_wires = []
+    for f in faces(shape):
+        ws = []
+        exp = TopExp_Explorer(f, TopAbs_WIRE)
+        while exp.More():
+            ids = []
+            ex2 = TopExp_Explorer(exp.Current(), TopAbs_EDGE)
+            while ex2.More():
+                k = emap.FindIndex(ex2.Current()) - 1
+                if k >= 0 and k not in ids:
+                    ids.append(k)
+                ex2.Next()
+            ws.append(ids)
+            exp.Next()
+        face_wires.append(ws)
+    edge_verts = []
+    for e in edges(shape):
+        vs = []
+        exp = TopExp_Explorer(e, TopAbs_VERTEX)
+        while exp.More():
+            k = vmap.FindIndex(exp.Current()) - 1
+            if k >= 0 and k not in vs:
+                vs.append(k)
+            exp.Next()
+        edge_verts.append(vs)
+    vertices = [_as_vertex(vmap.FindKey(i)) for i in range(1, vmap.Extent() + 1)]
+    return vertices, face_wires, edge_verts
+
+
 def has_faces(shape) -> bool:
     return TopExp_Explorer(shape, TopAbs_FACE).More()
 
@@ -348,6 +393,12 @@ _CURVE_TYPES = _geomabs_names([
 ])
 
 
+# The numbers face_info() and edge_info() give as "type": OCC's GeomAbs codes. Documents save them in their
+# references to faces and edges, so they stay as they are whatever kernel works the geometry out.
+SURFACE_CODE = {name: int(t) for t, name in _SURFACE_TYPES.items()}
+CURVE_CODE = {name: int(t) for t, name in _CURVE_TYPES.items()}
+
+
 def surface_type(face) -> str:
     """plane, cylinder, cone, sphere, torus, bezier, bspline, revolution, extrusion, offset or other."""
     return _SURFACE_TYPES.get(BRepAdaptor_Surface(face).GetType(), "other")
@@ -356,6 +407,14 @@ def surface_type(face) -> str:
 def curve_type(edge) -> str:
     """line, circle, ellipse, hyperbola, parabola, bezier, bspline, offset or other."""
     return _CURVE_TYPES.get(BRepAdaptor_Curve(edge).GetType(), "other")
+
+
+def tangent_at_vertex(edge, vertex) -> np.ndarray:
+    """The edge's derivative (not scaled to unit length) where it ends at `vertex`."""
+    ad = BRepAdaptor_Curve(edge)
+    p, v = gp_Pnt(), gp_Vec()
+    ad.D1(BRep_Tool.Parameter_s(vertex, edge), p, v)
+    return np.array([v.X(), v.Y(), v.Z()])
 
 
 def sphere_centre(face) -> np.ndarray:
@@ -3881,6 +3940,30 @@ def wire_frames(wire, distances, from_end=False):
         t = t / (np.linalg.norm(t) or 1.0)
         out.append((np.array([pnt.X(), pnt.Y(), pnt.Z()], float), -t if from_end else t))
     return out, float(length), bool(c.IsClosed())
+
+
+def offset_face(face, d):
+    """A flat face with its outline (holes too) moved outwards by d (inwards if d < 0), corners rounded. None if
+    the offset fails; the face as it was if the offset outline won't make a face."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
+    from OCP.GeomAbs import GeomAbs_Arc
+    mk = BRepOffsetAPI_MakeOffset(face, GeomAbs_Arc)
+    mk.Perform(float(d))
+    if not mk.IsDone():
+        return None
+    ws = wires(mk.Shape())
+    if not ws:
+        return None
+
+    # the outer wire is the one with the biggest box; the rest are holes
+    def box_size(w):
+        lo, hi = bbox(w)
+        return float(np.linalg.norm(hi - lo))
+    ws.sort(key=lambda w: -box_size(w))
+    mf = BRepBuilderAPI_MakeFace(ws[0], True)
+    for w in ws[1:]:
+        mf.Add(w)
+    return mf.Face() if mf.IsDone() else face
 
 
 def cylinder(base, direction, radius, height):
