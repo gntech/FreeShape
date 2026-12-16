@@ -358,6 +358,12 @@ impl Brep {
         self.b.face_count()
     }
 
+    /// Solid `s` on its own, in an arena of its own.
+    fn solid(&self, s: usize) -> PyResult<Brep> {
+        let id: SolidId = self.b.solid_ids().nth(s).ok_or_else(|| PyValueError::new_err("no such solid"))?;
+        Ok(brep(::springrep::boolean::solids_of(&self.b, &[id])))
+    }
+
     // -------------------------------------------------------------------------------------- faces
     /// The face's surface: {"kind", ...} with the frame and sizes of an analytic one.
     fn face_surface<'py>(&self, py: Python<'py>, f: usize) -> PyResult<Bound<'py, PyDict>> {
@@ -437,6 +443,12 @@ impl Brep {
 
     fn face_area(&self, f: usize) -> PyResult<f64> {
         Ok(measure::face_area(&self.b, self.face(f)?))
+    }
+
+    /// (lowest corner, highest corner) of the face's tight box.
+    fn face_bbox(&self, f: usize) -> PyResult<((f64, f64, f64), (f64, f64, f64))> {
+        let b = measure::face_bbox(&self.b, self.face(f)?);
+        Ok((t3(b.min), t3(b.max)))
     }
 
     fn face_centroid(&self, f: usize) -> PyResult<(f64, f64, f64)> {
@@ -568,7 +580,7 @@ impl Brep {
     }
 
     /// This and `other` in one arena, side by side and not combined.
-    fn with(&self, other: &Brep) -> Brep {
+    fn joined(&self, other: &Brep) -> Brep {
         let mut b = self.b.clone();
         b.append(&other.b);
         brep(b)
