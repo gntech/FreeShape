@@ -12,33 +12,9 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Section
-from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon,
-                                BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Transform)
-from OCP.BRepClass import BRepClass_FaceClassifier
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.BRepGProp import BRepGProp
-from OCP.BRepIntCurveSurface import BRepIntCurveSurface_Inter
-from OCP.BRepLProp import BRepLProp_SLProps
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset, BRepOffsetAPI_MakePipeShell
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakePrism
-from OCP.BRepTools import BRepTools
-from OCP.Bnd import Bnd_Box
-from OCP.GC import GC_MakeArcOfCircle
-from OCP.GCPnts import GCPnts_AbscissaPoint
-from OCP.GProp import GProp_GProps
-from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
-from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Line, GeomAbs_Plane
-from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_ON, TopAbs_REVERSED, TopAbs_SOLID, TopAbs_WIRE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS, TopoDS_Compound
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from . import api as fs
+from . import kernel as K
 from .i18n import N_, filled
 
 NODE_TOL = 1e-3                                   # mm: two ends this close are the same node
@@ -57,22 +33,6 @@ def _fail(message):
 # ---------------------------------------------------------------------------------------------------------
 # Small OCP helpers
 # ---------------------------------------------------------------------------------------------------------
-def _xyz(p) -> np.ndarray:
-    return np.array([p.X(), p.Y(), p.Z()], float)
-
-
-def _pnt(v) -> gp_Pnt:
-    return gp_Pnt(float(v[0]), float(v[1]), float(v[2]))
-
-
-def _dir(v) -> gp_Dir:
-    return gp_Dir(float(v[0]), float(v[1]), float(v[2]))
-
-
-def _vec(v) -> gp_Vec:
-    return gp_Vec(float(v[0]), float(v[1]), float(v[2]))
-
-
 def _unit(v):
     """Unit vector; None if it is close to zero."""
     v = np.asarray(v, float)
@@ -80,68 +40,49 @@ def _unit(v):
     return v / n if n > 1e-12 else None
 
 
+_CASTS = {"Face": K.as_face, "Wire": K.as_wire, "Solid": K.as_solid}
+
+
 def _cast(kind, shape):
-    """TopoDS.Wire / Face / Edge cast (the name differs between OCP versions)."""
-    fn = getattr(TopoDS, kind + "_s", None) or getattr(TopoDS, kind)
-    return fn(shape)
-
-
-def _explore(shape, what, kind):
-    out = []
-    exp = TopExp_Explorer(shape, what)
-    while exp.More():
-        out.append(_cast(kind, exp.Current()))
-        exp.Next()
-    return out
+    """The shape as a face / wire / solid again."""
+    return _CASTS[kind](shape)
 
 
 def _faces(shape):
-    return _explore(shape, TopAbs_FACE, "Face")
+    return K.explore(shape, "face")
 
 
 def _wires(shape):
-    return _explore(shape, TopAbs_WIRE, "Wire")
+    return K.explore(shape, "wire")
 
 
 def _edges(shape):
-    return _explore(shape, TopAbs_EDGE, "Edge")
+    return K.explore(shape, "edge")
 
 
 def _solids(shape):
-    return _explore(shape, TopAbs_SOLID, "Solid")
+    return K.explore(shape, "solid")
 
 
 def _compound(shapes):
-    comp, builder = TopoDS_Compound(), BRep_Builder()
-    builder.MakeCompound(comp)
-    for s in shapes:
-        builder.Add(comp, s)
-    return comp
+    return K.compound(shapes)
 
 
 def _volume(shape) -> float:
-    g = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, g)
-    return float(g.Mass())
+    return K.signed_volume(shape)
 
 
 def _area(shape) -> float:
-    g = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, g)
-    return float(g.Mass())
+    return float(K.area_centroid(shape)[0])
 
 
 def _transformed(shape, trsf):
-    return BRepBuilderAPI_Transform(shape, trsf, True).Shape()
+    return K.transformed(shape, trsf)
 
 
 def _sample_edge(edge, n=16) -> np.ndarray:
     """Points on an edge: the two ends for a line, n + 1 points for a curve."""
-    ad = BRepAdaptor_Curve(edge)
-    a, b = ad.FirstParameter(), ad.LastParameter()
-    if ad.GetType() == GeomAbs_Line:
-        n = 1
-    return np.array([_xyz(ad.Value(a + (b - a) * i / n)) for i in range(n + 1)])
+    return K.edge_points(edge, n)
 
 
 def _sample_wire(wire, n=16) -> np.ndarray:
@@ -151,9 +92,7 @@ def _sample_wire(wire, n=16) -> np.ndarray:
 def _unify(shape):
     """Cleans up the seams left by a union (faces in the same plane, edges on the same line)."""
     try:
-        up = ShapeUpgrade_UnifySameDomain(shape, True, True, True)
-        up.Build()
-        out = up.Shape()
+        out = K.unify(shape)
         return out if _solids(out) else shape
     except Exception:
         return shape
@@ -166,13 +105,13 @@ def _main_solid(shape):
         return None
     best = max(sols, key=lambda s: abs(_volume(s)))
     if _volume(best) < 0:
-        best = _cast("Solid", best.Reversed())
+        best = _cast("Solid", K.reversed_shape(best))
     return best
 
 
 def _prism(face, vector):
-    solid = BRepPrimAPI_MakePrism(face, _vec(vector)).Shape()
-    return solid.Reversed() if _volume(solid) < 0 else solid
+    solid = K.prism(face, vector)
+    return K.reversed_shape(solid) if _volume(solid) < 0 else solid
 
 
 def _union(shapes):
@@ -184,13 +123,7 @@ def _union(shapes):
 
 def _extent_along(shape, direction) -> float:
     """The length the shape covers along a direction (for the cut length)."""
-    d = _unit(direction)
-    trsf = gp_Trsf()
-    trsf.SetTransformation(gp_Ax3(gp_Pnt(0, 0, 0), _dir(d)))      # direction → local Z
-    box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(_transformed(shape, trsf), box, False, False)
-    lo, hi = box.CornerMin(), box.CornerMax()
-    return float(hi.Z() - lo.Z())
+    return K.extent_along(shape, _unit(direction))
 
 
 def _canonical(n):
@@ -221,56 +154,15 @@ def _fit_plane(points):
 # ---------------------------------------------------------------------------------------------------------
 def _outline_wire(points, radii=None):
     """Closed polygon wire with optionally rounded corners. radii[i] is the radius of the corner points[i]."""
-    pts = [np.asarray(p, float) for p in points]
-    n = len(pts)
-    radii = list(radii) if radii is not None else [0.0] * n
-    corners = []                                   # per corner: (entry point, arc midpoint or None, exit point)
-    for i, p in enumerate(pts):
-        to_prev, to_next = pts[i - 1] - p, pts[(i + 1) % n] - p
-        len_prev, len_next = np.linalg.norm(to_prev), np.linalg.norm(to_next)
-        v1, v2 = to_prev / len_prev, to_next / len_next
-        alpha = math.acos(max(-1.0, min(1.0, float(v1 @ v2))))
-        r = float(radii[i])
-        if r <= 1e-9 or alpha > math.pi - 1e-6 or alpha < 1e-6:
-            corners.append((p, None, p))
-            continue
-        d = min(r / math.tan(alpha / 2), 0.499 * len_prev, 0.499 * len_next)
-        r = d * math.tan(alpha / 2)
-        bisector = (v1 + v2) / np.linalg.norm(v1 + v2)
-        mid = p + bisector * (r / math.sin(alpha / 2) - r)
-        corners.append((p + v1 * d, mid, p + v2 * d))
-
-    def p3(q):
-        return gp_Pnt(float(q[0]), float(q[1]), 0.0)
-
-    mk = BRepBuilderAPI_MakeWire()
-    for i in range(n):
-        a, mid, b = corners[i]
-        if mid is not None:
-            mk.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(p3(a), p3(mid), p3(b)).Value()).Edge())
-        nxt = corners[(i + 1) % n][0]
-        if np.linalg.norm(nxt - b) > 1e-9:
-            mk.Add(BRepBuilderAPI_MakeEdge(p3(b), p3(nxt)).Edge())
-    if not mk.IsDone():
-        _fail("The profile outline could not be built — check its sizes")
-    return mk.Wire()
+    return K.rounded_polygon_wire(points, radii)
 
 
 def _circle_wire(radius):
-    circ = gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), float(radius))
-    return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
+    return K.circle_wire(radius)
 
 
 def _face(outer, hole=None):
-    face = BRepBuilderAPI_MakeFace(outer, True).Face()
-    if hole is None:
-        return face
-    cut = BRepAlgoAPI_Cut(face, BRepBuilderAPI_MakeFace(hole, True).Face())
-    cut.Build()
-    got = _faces(cut.Shape())
-    if len(got) != 1:
-        _fail("The wall is too thick for this profile")
-    return got[0]
+    return K.face_with_hole(outer, hole)
 
 
 def _rect(w, h):
@@ -449,11 +341,11 @@ class Profile:
 
     def __init__(self, faces, label, standard="", description="", columns=None):
         self.faces = faces                                             # with their holes
-        self.outer = [BRepBuilderAPI_MakeFace(BRepTools.OuterWire_s(f), True).Face() for f in faces]   # filled
+        self.outer = [K.face_from_wire(K.outer_wire(f)) for f in faces]                    # filled
         self.label = label
         self.standard, self.description = standard, description or label
         self.columns = dict(columns or {})                             # Tag profile's extra columns
-        pts = np.vstack([_sample_wire(BRepTools.OuterWire_s(f)) for f in faces])
+        pts = np.vstack([_sample_wire(K.outer_wire(f)) for f in faces])
         self.points = pts[:, :2]                                       # 2D points on the outline
         self.radius = float(np.linalg.norm(self.points, axis=1).max())  # farthest point from the path
 
@@ -466,16 +358,11 @@ def _alignment_point(faces, how):
     if how == "origin":
         return 0.0, 0.0
     if how == "centroid":
-        g = GProp_GProps()
-        BRepGProp.SurfaceProperties_s(_compound(faces), g)
-        c = g.CentreOfMass()
-        return float(c.X()), float(c.Y())
-    box = Bnd_Box()
-    for f in faces:
-        BRepBndLib.AddOptimal_s(f, box, False, False)
-    lo, hi = box.CornerMin(), box.CornerMax()
-    xs = {"l": lo.X(), "c": (lo.X() + hi.X()) / 2, "r": hi.X()}
-    ys = {"b": lo.Y(), "m": (lo.Y() + hi.Y()) / 2, "t": hi.Y()}
+        c = K.area_centroid(_compound(faces))[1]
+        return float(c[0]), float(c[1])
+    lo, hi = K.optimal_bbox(faces)
+    xs = {"l": lo[0], "c": (lo[0] + hi[0]) / 2, "r": hi[0]}
+    ys = {"b": lo[1], "m": (lo[1] + hi[1]) / 2, "t": hi[1]}
     return float(xs[how[1]]), float(ys[how[0]])
 
 
@@ -513,14 +400,11 @@ def _sketch_profile(ctx):
     sketches = getattr(ctx.state, "sketches", {})
     if sketch_id in sketches:                                    # sketch plane: with its origin and axes
         pl = sketches[sketch_id].plane
-        frame = gp_Ax3(_pnt(pl.origin), _dir(pl.normal), _dir(pl.xdir))
+        trsf = K.from_plane_axes(pl.origin, pl.normal, pl.xdir)
     else:                                                        # if not found, the face's own plane
-        ad = BRepAdaptor_Surface(faces[0])
-        if ad.GetType() != GeomAbs_Plane:
+        trsf = K.from_face_plane_axes(faces[0])
+        if trsf is None:
             _fail("The profile must be a flat sketch region")
-        frame = ad.Plane().Position()
-    trsf = gp_Trsf()
-    trsf.SetDisplacement(frame, gp_Ax3())
     faces = [_cast("Face", f) for f in _faces(_transformed(_compound(faces), trsf))]
     tag = getattr(ctx.state, "profile_tags", {}).get(sketch_id) or {}
     label = tag.get("description") or tag.get("standard") or "Custom profile"
@@ -541,7 +425,7 @@ def profile_corners(prof):
     found = []
     for face in prof.faces:
         ends = []
-        for sub in _edges(BRepTools.OuterWire_s(face)):
+        for sub in _edges(K.outer_wire(face)):
             e = Edge(sub)
             if e.ok() and not e.closed:
                 ends += [(e, 0), (e, 1)]
@@ -581,8 +465,7 @@ def _mirrored_profile(ctx):
     mirrored = bool(ctx.get("mirror", False))
     prof = source
     if mirrored:
-        mirror = gp_Trsf()
-        mirror.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)))          # x → -x
+        mirror = K.mirroring((0, 0, 0), (1, 0, 0))                          # x → -x
         prof = source.transformed(mirror)
     return prof, source, tag, mirrored
 
@@ -633,11 +516,9 @@ def make_profile(ctx) -> Profile:
     else:
         ax, ay = _alignment_xy(prof, source, tag, mirrored, ctx.get("align", "origin") or "origin")
     dx, dy = _alignment_offset(ctx)
-    move = gp_Trsf()
-    move.SetTranslation(gp_Vec(dx - ax, dy - ay, 0.0))
-    turn = gp_Trsf()
-    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), math.radians(profile_angle(ctx)))
-    return prof.transformed(turn.Multiplied(move))
+    move = K.translation((dx - ax, dy - ay, 0.0))
+    turn = K.rotation((0, 0, 0), (0, 0, 1), math.radians(profile_angle(ctx)))
+    return prof.transformed(K.compose(turn, move))
 
 
 def _loop(wire) -> np.ndarray:
@@ -700,17 +581,11 @@ def profile_picture(state, params):
 class Edge:
     def __init__(self, shape):
         self.shape = shape
-        ad = BRepAdaptor_Curve(shape)
-        a, b = ad.FirstParameter(), ad.LastParameter()
-        p, v = gp_Pnt(), gp_Vec()
-        ad.D1(a, p, v)
-        self.p0, self.t0 = _xyz(p), _unit(_xyz(v))
-        ad.D1(b, p, v)
-        self.p1, self.t1 = _xyz(p), _unit(_xyz(v))
-        ad.D1((a + b) / 2, p, v)
-        self.pm, self.tm = _xyz(p), _unit(_xyz(v))         # midpoint and its tangent
-        self.length = float(GCPnts_AbscissaPoint.Length_s(ad))
-        self.line = ad.GetType() == GeomAbs_Line
+        (self.p0, v0), (self.p1, v1), (self.pm, vm) = K.edge_ends(shape)
+        self.t0, self.t1 = _unit(v0), _unit(v1)
+        self.tm = _unit(vm)                                 # (pm: the midpoint)
+        self.length = K.edge_length(shape)
+        self.line = K.curve_type(shape) == "line"
         self.closed = (not self.line) and float(np.linalg.norm(self.p1 - self.p0)) < NODE_TOL
         self.points = _sample_edge(shape, 24)
         self.nodes = [None, None]
@@ -1015,11 +890,11 @@ def _outline_edges(shape):
     out = []
     for face in _faces(shape):
         for e in _edges(face):
-            if BRep_Tool.Degenerated_s(e) or BRep_Tool.IsClosed_s(e, face):
+            if K.is_degenerated(e) or K.is_seam(e, face):
                 continue
-            if not any(e.IsSame(o) for o in out):
+            if not any(K.same(e, o) for o in out):
                 out.append(e)
-    return out or [e for e in _edges(shape) if not BRep_Tool.Degenerated_s(e)]    # (wire body: it has no faces)
+    return out or [e for e in _edges(shape) if not K.is_degenerated(e)]    # (wire body: it has no faces)
 
 
 def item_edges(state, kind, ref):
@@ -1081,18 +956,14 @@ def _into_face(face, point, tangent, normal):
     if side is None:
         return None
     for step in (1e-2, 1e-3, 1e-1):
-        inside = [BRepClass_FaceClassifier(face, gp_Pnt(*(point + sign * step * side)), 1e-7).State() == TopAbs_IN
-                  for sign in (1.0, -1.0)]
+        inside = [K.classify(face, point + sign * step * side, 1e-7) == "in" for sign in (1.0, -1.0)]
         if inside[0] != inside[1]:
             return side if inside[0] else -side
     return None
 
 
 def _shape_hash(shape) -> int:
-    try:
-        return hash(shape)
-    except TypeError:                                  # (old OCP: no __hash__)
-        return shape.HashCode(2147483647)
+    return K.shape_key(shape)
 
 
 def _part_ups(shape, reference):
@@ -1119,7 +990,7 @@ def _part_ups(shape, reference):
             continue
         faces = []                                     # [(face, outward normal at the edge's midpoint, flat?)]
         for o, face in owners.get(_shape_hash(e), []):
-            hit = _surface_normal([face], edge.pm) if o.IsSame(e) else None
+            hit = _surface_normal([face], edge.pm) if K.same(o, e) else None
             if hit is not None:
                 n = hit[0]
                 if centre is not None and n @ (edge.pm - centre) < 0:
@@ -1197,28 +1068,12 @@ def path_ups(ctx, reference=None):
 # ---------------------------------------------------------------------------------------------------------
 def _place(shape, origin, tangent, x):
     """Moves the section in the XY plane onto the path: origin → origin, Z → tangent, X → x."""
-    trsf = gp_Trsf()
-    trsf.SetDisplacement(gp_Ax3(), gp_Ax3(_pnt(origin), _dir(tangent), _dir(x)))
-    return _transformed(shape, trsf)
+    return _transformed(shape, K.to_world_axes(origin, tangent, x))
 
 
 def _surface_normal(faces, point):
     """Outward normal, at the point, of the face nearest to it: (normal, distance)."""
-    best = None
-    for f in faces:
-        proj = GeomAPI_ProjectPointOnSurf(_pnt(point), BRep_Tool.Surface_s(f))
-        if proj.NbPoints() < 1:
-            continue
-        u, v = proj.LowerDistanceParameters()
-        props = BRepLProp_SLProps(BRepAdaptor_Surface(f), u, v, 1, 1e-6)
-        if not props.IsNormalDefined():
-            continue
-        n = _xyz(props.Normal())
-        if f.Orientation() == TopAbs_REVERSED:
-            n = -n
-        if best is None or proj.LowerDistance() < best[1]:
-            best = (n, float(proj.LowerDistance()))
-    return best
+    return K.surface_normal_near(faces, point)
 
 
 def _on_faces(seg, faces):
@@ -1264,33 +1119,16 @@ def set_frames(net, reference, lock_faces):
 # Bodies
 # ---------------------------------------------------------------------------------------------------------
 def _spine(seg):
-    mk = BRepBuilderAPI_MakeWire()
-    for e, _rev in seg.items:
-        mk.Add(e.shape)
-        if not mk.IsDone():
-            _fail("The path's curves don't join up end to end")
-    return mk.Wire()
+    wire = K.chain_wire([e.shape for e, _rev in seg.items])
+    if wire is None:
+        _fail("The path's curves don't join up end to end")
+    return wire
 
 
 def _pipe(spine, wire, seg, support):
-    mk = BRepOffsetAPI_MakePipeShell(spine)
     if seg.locked:
-        if not mk.SetMode(support):
-            _fail("Couldn't lock the profile to those faces — the path should lie on them")
-    elif seg.plane_normal is not None:
-        mk.SetMode(_dir(seg.plane_normal))       # planar path: profile keeps its orientation to the plane
-    else:
-        mk.SetMode(False)                        # corrected Frenet: keeps the profile perpendicular on a space curve
-    mk.Add(wire, False, False)
-    try:
-        mk.Build()
-        ok = mk.IsDone() and mk.MakeSolid()
-    except Exception:
-        ok = False
-    if not ok:
-        _fail("Sweep failed — the path may be too tight for the profile")
-    solid = mk.Shape()
-    return solid.Reversed() if _volume(solid) < 0 else solid
+        return K.pipe_shell(spine, wire, support=support)
+    return K.pipe_shell(spine, wire, binormal=seg.plane_normal)
 
 
 def sweep_raw(seg, prof, support):
@@ -1299,11 +1137,11 @@ def sweep_raw(seg, prof, support):
     full, filled = [], []
     for face in prof.faces:
         placed = _cast("Face", _place(face, seg.point(0), seg.travel(0), seg.x))
-        outer_wire = BRepTools.OuterWire_s(placed)
+        outer_wire = K.outer_wire(placed)
         outer = _pipe(spine, outer_wire, seg, support)
         body = outer
         for w in _wires(placed):
-            if not w.IsSame(outer_wire):
+            if not K.same(w, outer_wire):
                 body = fs.subtract(body, _pipe(spine, w, seg, support))
         filled.append(outer)
         full.append(body)
@@ -1316,11 +1154,10 @@ def _cap_faces(solid, point, tangent):
     """The flat cap faces at one end of a swept body."""
     out = []
     for f in _faces(solid):
-        ad = BRepAdaptor_Surface(f)
-        if ad.GetType() != GeomAbs_Plane:
+        ax = K.plane_axis(f)
+        if ax is None:
             continue
-        pln = ad.Plane()
-        n, o = _xyz(pln.Axis().Direction()), _xyz(pln.Location())
+        o, n = ax
         if abs(abs(float(n @ tangent)) - 1.0) < 1e-5 and abs(float((o - point) @ n)) < 1e-3:
             out.append(f)
     return out
@@ -1333,16 +1170,15 @@ def end_outline(seg, which, prof):
     caps = _cap_faces(seg.raw_outer, seg.point(which), seg.travel(which))
     if not caps:
         return prof.points[:, :1] * seg.x + prof.points[:, 1:] * seg.y
-    return np.vstack([_sample_wire(BRepTools.OuterWire_s(f)) for f in caps]) - seg.point(which)
+    return np.vstack([_sample_wire(K.outer_wire(f)) for f in caps]) - seg.point(which)
 
 
 def through_outline(seg, point, tangent, prof):
     """Outline of the section, at a node, of a segment passing through it (relative to the node)."""
     if seg.prism:
         return prof.points[:, :1] * seg.x + prof.points[:, 1:] * seg.y
-    sec = BRepAlgoAPI_Section(seg.raw_outer, gp_Pln(_pnt(point), _dir(tangent)), False)
-    sec.Build()
-    pts = [_sample_edge(e) for e in _edges(sec.Shape())] if sec.IsDone() else []
+    sec = K.section_with_plane(seg.raw_outer, point, tangent)
+    pts = [_sample_edge(e) for e in _edges(sec)] if sec is not None else []
     if pts:
         pts = np.vstack(pts) - point
         pts = pts[np.linalg.norm(pts, axis=1) <= prof.radius * 1.01 + 1e-3]
@@ -1381,7 +1217,7 @@ def _block(point, normal, size):
     x = _unit(np.cross(n, WORLD_Z)) if abs(n @ WORLD_Z) < 0.9 else _unit(np.cross(n, WORLD_X))
     y = np.cross(n, x)
     corner = np.asarray(point, float) - size * x - size * y
-    return BRepPrimAPI_MakeBox(gp_Ax2(_pnt(corner), _dir(n), _dir(x)), 2 * size, 2 * size, size).Shape()
+    return K.box_on_axes(corner, n, x, 2 * size, 2 * size, size)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1506,12 +1342,11 @@ def _limit_target(ctx, key):
     if pl is not None:
         return "plane", np.asarray(pl.origin, float), np.asarray(pl.normal, float)
     for face in ctx.faces(key):
-        ad = BRepAdaptor_Surface(face)
-        if ad.GetType() == GeomAbs_Plane:
-            pln = ad.Plane()
-            return "plane", _xyz(pln.Location()), _xyz(pln.Axis().Direction())
+        ax = K.plane_axis(face)
+        if ax is not None:
+            return "plane", ax[0], ax[1]
         for part in ctx.parts():                     # curved face: up to the part it belongs to
-            if any(face.IsSame(f) for f in fs.faces(part.shape)):
+            if any(K.same(face, f) for f in fs.faces(part.shape)):
                 return "solid", part.shape
         _fail("The limit face doesn't belong to a part")
     parts = ctx.parts(key)
@@ -1534,11 +1369,7 @@ def limit_end(seg, which, target, prof, label):
             _fail(f"The {label} limit can't trim that segment")
         return
     shape = target[1]
-    caster, far = BRepIntCurveSurface_Inter(), 0.0
-    caster.Init(shape, gp_Lin(_pnt(c), _dir(e)), 1e-7)
-    while caster.More():                              # farthest point where the axis pierces the target (forwards)
-        far = max(far, float(caster.W()))
-        caster.Next()
+    far = max([0.0] + K.ray_crossings(shape, c, e))  # farthest point where the axis pierces the target (forwards)
     seg.ext[which] = max(seg.ext[which], float(far))
     seg.ops[which].append(("solid", shape))
 
@@ -1673,22 +1504,16 @@ class _Lazy:
 
 
 def _line(a, b):
-    return BRepBuilderAPI_MakeEdge(_pnt(a), _pnt(b)).Edge()
+    return K.segment_edge(a, b)
 
 
 def _span(shape, origin, d):
     """The range (low, high) the shape covers along the direction `d` through `origin`."""
-    trsf = gp_Trsf()
-    trsf.SetTransformation(gp_Ax3(_pnt(origin), _dir(d)))         # origin → 0, d → local Z
-    box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(_transformed(shape, trsf), box, False, False)
-    return float(box.CornerMin().Z()), float(box.CornerMax().Z())
+    return K.span_along(shape, origin, d)
 
 
 def _bounds(shape):
-    box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(shape, box, False, False)
-    return _xyz(box.CornerMin()), _xyz(box.CornerMax())
+    return K.optimal_bbox([shape])
 
 
 def _apart(a, b, gap=1e-6):
@@ -1698,8 +1523,7 @@ def _apart(a, b, gap=1e-6):
 
 
 def _distance(point, shape) -> float:
-    d = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(_pnt(point)).Vertex(), shape)
-    return float(d.Value()) if d.IsDone() else float("inf")
+    return float(K.point_distance(point, shape, float("inf")))
 
 
 def axis_of(rec):
@@ -1733,7 +1557,7 @@ def _add(state, fid, solid, rec, color=None):
 
 def _fresh(rec, shape) -> bool:
     """Does the record still describe this shape (has no other feature changed the part since the record)?"""
-    return rec is not None and rec.get("shape") is not None and rec["shape"].IsSame(shape)
+    return rec is not None and rec.get("shape") is not None and K.same(rec["shape"], shape)
 
 
 def tool_of(state, pid):
@@ -1801,7 +1625,7 @@ def carry_copies(state, copies):
         if source is None or source_id not in state.frames:
             continue
         for pid, part in list(state.parts.items()):
-            if pid not in state.frames and part.shape.IsSame(shape):
+            if pid not in state.frames and K.same(part.shape, shape):
                 state.parts[pid] = F.Part(pid, source.name, part.shape, part.color, part.face_colors)
                 carry(state, source_id, source.shape, pid, move)
                 break
@@ -1849,36 +1673,23 @@ def _ctx(state, f):
 
 def _face_point_normal(face):
     """The point at the middle of the face and the outward normal."""
-    ad = BRepAdaptor_Surface(face)
-    u = (ad.FirstUParameter() + ad.LastUParameter()) / 2
-    v = (ad.FirstVParameter() + ad.LastVParameter()) / 2
-    props = BRepLProp_SLProps(ad, u, v, 1, 1e-6)
-    if not props.IsNormalDefined():
+    hit = K.face_middle(face)
+    if hit is None:
         _fail("That face has no direction to trim along")
-    n = _xyz(props.Normal())
-    if face.Orientation() == TopAbs_REVERSED:
-        n = -n
-    return _xyz(props.Value()), n
+    return hit
 
 
 def _is_flat(face) -> bool:
-    return BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane
+    return K.surface_type(face) == "plane"
 
 
 def _wire_face(wire):
     """The face bounded by a planar closed wire (even if the wire is reversed)."""
-    face = BRepBuilderAPI_MakeFace(wire, True).Face()
-    if _area(face) < 0 or _area(face) > 1e15:
-        face = BRepBuilderAPI_MakeFace(_cast("Wire", wire.Reversed()), True).Face()
-    return face
+    return K.wire_face(wire)
 
 
 def _polygon_face(points):
-    mk = BRepBuilderAPI_MakePolygon()
-    for q in points:
-        mk.Add(_pnt(q))
-    mk.Close()
-    return BRepBuilderAPI_MakeFace(mk.Wire(), True).Face()
+    return K.polygon_face(points)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1922,9 +1733,7 @@ MAX_GROUPS = 8
 def _nearest_solid(solids, like):
     """The solid corresponding to the part `like`: the one whose centre of mass is nearest to it."""
     def centre(shape):
-        g = GProp_GProps()
-        BRepGProp.VolumeProperties_s(shape, g)
-        return _xyz(g.CentreOfMass())
+        return K.volume_centroid(shape)
     c = centre(like)
     return min(solids, key=lambda s: float(np.linalg.norm(centre(s) - c))) if solids else None
 
@@ -1950,7 +1759,7 @@ def _trim(state, fid, pid, tools, keep_all, angle_at):
     cut_outer = _Lazy(lambda: _solids(fs.subtract(old_outer(), *tools))) if old_outer is not None else None
     out = []
     for k, piece in enumerate(pieces):
-        piece = piece if _volume(piece) > 0 else _cast("Solid", piece.Reversed())
+        piece = piece if _volume(piece) > 0 else _cast("Solid", K.reversed_shape(piece))
         if k == 0:
             state.parts[pid] = F.Part(pid, part.name, piece, part.color)
             target = pid
@@ -2059,7 +1868,7 @@ def run_frame_trim(state, f):
 # Gusset
 # ---------------------------------------------------------------------------------------------------------
 def _on_face(face, point, tol=1e-4) -> bool:
-    return BRepClass_FaceClassifier(face, _pnt(point), tol).State() in (TopAbs_IN, TopAbs_ON)
+    return K.classify(face, point, tol) in ("in", "on")
 
 
 def _corner_faces(state, at, d, probe):
@@ -2073,14 +1882,11 @@ def _corner_faces(state, at, d, probe):
         if np.any(at < lo - 1e-3) or np.any(at > hi + 1e-3):
             continue
         for face in _faces(part.shape):
-            ad = BRepAdaptor_Surface(face)
-            if ad.GetType() != GeomAbs_Plane:
+            ax = K.plane_axis(face, outward=True)
+            if ax is None:
                 continue
-            pln = ad.Plane()
-            n = _xyz(pln.Axis().Direction())
-            if face.Orientation() == TopAbs_REVERSED:
-                n = -n
-            if abs(float(n @ d)) > 1e-4 or abs(float((at - _xyz(pln.Location())) @ n)) > 1e-3:
+            loc, n = ax
+            if abs(float(n @ d)) > 1e-4 or abs(float((at - loc) @ n)) > 1e-3:
                 continue
             side = np.cross(d, n)
             for w in (side, -side):
@@ -2110,15 +1916,15 @@ def _closest_on_edge(state, edge, item):
     from . import features as F
     kind, ref = item
     if kind == "vertex":
-        other = BRepBuilderAPI_MakeVertex(_pnt(F.resolve_point(state, ref))).Vertex()
+        other = K.vertex_at(F.resolve_point(state, ref))
     elif kind in ("edge", "face"):
         _pid, other = F.resolve(state, ref, kind)
     else:
         _fail("Align the gusset to a vertex, an edge or a face")
-    dist = BRepExtrema_DistShapeShape(edge, other)
-    if not dist.IsDone() or dist.NbSolution() < 1:
+    q = K.closest_point(edge, other)
+    if q is None:
         _fail("The gusset can't be aligned to that")
-    return _xyz(dist.PointOnShape1(1))
+    return q
 
 
 def gusset_body(state, p, ref):
@@ -2127,7 +1933,7 @@ def gusset_body(state, p, ref):
     if isinstance(ref, dict) and ref.get("kind") == "sketch_curve":
         _fail("Gussets go on an edge of a frame segment, not on a sketch curve")
     _pid, edge = F.resolve(state, ref, "edge")
-    if BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line:
+    if K.curve_type(edge) != "line":
         _fail("Gussets need a straight edge")
     pts = _sample_edge(edge, 1)
     a, d, run = pts[0], _unit(pts[-1] - pts[0]), float(np.linalg.norm(pts[-1] - pts[0]))
@@ -2182,21 +1988,10 @@ def run_gusset(state, f):
 # ---------------------------------------------------------------------------------------------------------
 def _offset_wire(wire, dist):
     """A planar closed wire grown (+) or shrunk (−) by dist."""
-    if abs(dist) < 1e-9:
-        return wire
-    face = _wire_face(wire)
-    area = _area(face)
-    for sign in (1.0, -1.0):                              # offset side depends on wire direction: check by area
-        try:
-            mk = BRepOffsetAPI_MakeOffset(face, GeomAbs_Arc)
-            mk.Perform(sign * dist)
-            wires = _wires(mk.Shape()) if mk.IsDone() else []
-        except Exception:
-            wires = []
-        for w in wires:
-            if (_area(_wire_face(w)) - area) * dist > 0:
-                return w
-    _fail("The offset is too large for this profile")
+    out = K.offset_wire(wire, dist)
+    if out is None:
+        _fail("The offset is too large for this profile")
+    return out
 
 
 def _outline_box(wire, n):
@@ -2204,9 +1999,8 @@ def _outline_box(wire, n):
     pts = _sample_wire(wire, 24)
     cands = []
     for e in _edges(wire):
-        ad = BRepAdaptor_Curve(e)
-        if ad.GetType() == GeomAbs_Line:
-            cands.append(_xyz(ad.Line().Direction()))
+        if K.curve_type(e) == "line":
+            cands.append(K.line_direction(e))
     if not cands:
         cands = [np.cross(n, WORLD_Z) if abs(float(n @ WORLD_Z)) < 0.9 else np.cross(n, WORLD_X)]
     best = None
@@ -2230,7 +2024,7 @@ def _cap_outline(p, face, n):
     if grow < 0:
         _fail("The offset can't be negative — use its arrow to make the cap smaller than the profile")
     grow = -grow if p.get("offset_flip", False) else grow
-    outer = BRepTools.OuterWire_s(face)
+    outer = K.outer_wire(face)
     centre, x, y, w, h = _outline_box(outer, n)
     if kind == "match":
         return _offset_wire(outer, grow), f"{_g(round(w + 2 * grow, 2))}x{_g(round(h + 2 * grow, 2))}"
@@ -2276,8 +2070,8 @@ def run_end_cap(state, f):
     for pid, face, n in jobs:
         part = state.parts[pid]
         if kind == "internal":
-            outer = BRepTools.OuterWire_s(face)
-            holes = [w for w in _wires(face) if not w.IsSame(outer)]
+            outer = K.outer_wire(face)
+            holes = [w for w in _wires(face) if not K.same(w, outer)]
             if not holes:
                 _fail("Internal end caps need a hollow profile (a tube)")
             inset = float(p.get("inset", 0.0) or 0.0)
@@ -2287,8 +2081,7 @@ def run_end_cap(state, f):
             plugs = []
             for hole in holes:
                 wire = _offset_wire(hole, -clearance)
-                move = gp_Trsf()
-                move.SetTranslation(_vec(-n * (inset + thick)))
+                move = K.translation(-n * (inset + thick))
                 plugs.append(_prism(_transformed(_wire_face(wire), move), n * thick))
             centre, x, y, w, h = _outline_box(holes[0], n)
             size = f"{_g(round(w - 2 * clearance, 2))}x{_g(round(h - 2 * clearance, 2))}"
@@ -2298,7 +2091,7 @@ def run_end_cap(state, f):
             cap_face = _wire_face(wire)
             if p.get("flip", False):                       # inwards: member shortens by the cap thickness
                 rec = state.frames.get(pid)
-                point = _sample_wire(BRepTools.OuterWire_s(face), 2)[0] - n * thick
+                point = _sample_wire(K.outer_wire(face), 2)[0] - n * thick
                 lo, hi = _bounds(part.shape)
                 cut = _solids(fs.subtract(part.shape, _block(point, n, float(np.linalg.norm(hi - lo)) + 10.0)))
                 cut = [s for s in cut if abs(_volume(s)) > 1e-6]
@@ -2315,9 +2108,7 @@ def run_end_cap(state, f):
                             fs.subtract(ob(), _block(pt, nn, sz))))
                     _update(state, pid, keep, rec,
                             lambda _pt, d, nn=n: math.degrees(math.acos(min(1.0, abs(float(nn @ d))))), trimmed)
-                move = gp_Trsf()
-                move.SetTranslation(_vec(-n * thick))
-                cap_face = _transformed(cap_face, move)
+                cap_face = _transformed(cap_face, K.translation(-n * thick))
             bodies, label = [_prism(cap_face, n * thick)], "End cap"
         for body in bodies:
             solid = _main_solid(body)

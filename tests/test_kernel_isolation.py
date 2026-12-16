@@ -27,7 +27,6 @@ KERNEL_DIRS = {"kernel"}
 OCP_IMPORTS = {
     "api.py",
     "body_options.py",
-    "frames.py",
     "more_features.py",
     "plugin_examples/gridfinity.py",
     "plugin_examples/laser_box.py",
@@ -45,7 +44,6 @@ SHAPE_METHODS = {
 # How many such calls each file may still make
 SHAPE_METHOD_CALLS = {
     "body_options.py": 2,
-    "frames.py": 19,
     "more_features.py": 11,
     "plugin_examples/lighten.py": 1,
 }
