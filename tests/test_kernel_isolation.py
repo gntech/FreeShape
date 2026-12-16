@@ -51,13 +51,9 @@ SHAPE_METHOD_CALLS = {
     "body_options.py": 2,
     "features.py": 17,
     "frames.py": 19,
-    "history.py": 1,
-    "interference.py": 1,
-    "mate_connectors.py": 1,
     "measure_value.py": 1,
     "more_features.py": 11,
     "plugin_examples/lighten.py": 1,
-    "ui/viewport.py": 2,
 }
 
 

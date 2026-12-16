@@ -38,7 +38,7 @@ def _perp(z):
 
 def _index(subs, sub):
     for i, s in enumerate(subs):
-        if s.IsSame(sub):
+        if K.same(s, sub):
             return i
     return None
 

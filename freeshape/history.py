@@ -417,7 +417,7 @@ def geometry_changes(old_state, new_state, shapes=True):
             if shapes:
                 added.append(p.shape)
             continue
-        if o.shape.IsSame(p.shape):
+        if K.same(o.shape, p.shape):
             continue
         vo, vn = K.volume(o.shape), K.volume(p.shape)
         rows.append((p.name, vo, vn))

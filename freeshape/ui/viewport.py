@@ -305,7 +305,7 @@ class Viewport(QOpenGLWidget):
         # The cache keeps a reference to the shape so its memory (and hash) can't be reused by a new shape.
         key = (kind, hash(shape), self.high_quality)
         hit = self._mesh_cache.get(key)
-        if hit is not None and hit[0].IsSame(shape) and hit[0].IsEqual(shape):
+        if hit is not None and K.same(hit[0], shape) and K.equal(hit[0], shape):
             return hit[1]
         if self.high_quality:
             m = K.tessellate(shape, K.default_deflection(shape) / 5, 0.08)

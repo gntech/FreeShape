@@ -32,7 +32,7 @@ def overlaps(shapes: dict, progress=None, min_volume=MIN_VOLUME) -> list:
             continue
         try:
             ov = K.common(shapes[a], shapes[b])
-            v = K.volume(ov) if not ov.IsNull() else 0.0
+            v = K.volume(ov) if not K.is_null(ov) else 0.0
         except Exception:
             continue
         if v > min_volume:
