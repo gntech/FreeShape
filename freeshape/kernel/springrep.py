@@ -1520,6 +1520,8 @@ def wire_face(wire):
     """The face bounded by a planar closed wire (even if the wire is reversed)."""
     if isinstance(wire, SketchFace):
         return wire
+    if isinstance(wire, Chain):
+        return _chain_face(wire)
     if not isinstance(wire, SketchWire):
         raise KernelError("springrep backend: wire_face needs a closed wire")
     if wire.loop == 0 and len(wire.face.loops()) == 1:
@@ -2691,3 +2693,101 @@ def surface_handle(face):
     """None: springrep's faces carry no shared surface object to compare with `is` (naming compares surfaces by
     their equations, and moved faces by unplaced_key)."""
     return None
+
+
+# ---------------------------------------------------------------------------------------------------- lofts
+def _sections(profiles):
+    """Loft sections [(profile, frame)] of flat regions or closed wires, in order."""
+    out = []
+    for w in profiles:
+        f = _face_as_region(w) if isinstance(w, Sub) else w if isinstance(w, SketchFace) else wire_face(w)
+        profs = f.region.profiles()
+        if len(profs) != 1:
+            raise NotSupported("springrep backend: a loft section of several separate pieces isn't supported yet")
+        out.append((profs[0], _plane_frame(f.plane)))
+    return out
+
+
+@_k
+def thru_sections(wires, solid=True, ruled=True):
+    """A loft through the closed wires in order, straight between them if ruled."""
+    if not solid:
+        raise NotSupported("springrep backend: lofted surfaces (not solids) aren't supported yet")
+    return Body(sr.loft(_sections(wires), bool(ruled), _feature("loft")))
+
+
+@_k
+def loft(profile_faces, ruled=False):
+    if len(profile_faces) < 2:
+        raise KernelError("Select at least two profiles, in order")
+    return Body(sr.loft(_sections(profile_faces), bool(ruled), _feature("loft")))
+
+
+@_k
+def loft_wires(wires, solid=True, ruled=False, path=None):
+    """Loft through wires in order (a point may be the last); a solid only, and not along a path, yet."""
+    if len(wires) < 2:
+        raise KernelError("Select at least two profiles, in order")
+    if path is not None:
+        raise NotSupported("springrep backend: lofts along a path aren't supported yet")
+    if not solid:
+        raise NotSupported("springrep backend: lofted surfaces (not solids) aren't supported yet")
+    pts = [i for i, w in enumerate(wires) if isinstance(w, Point) or shape_type(w) == "vertex"]
+    if any(0 < i < len(wires) - 1 for i in pts):
+        raise KernelError("A point can only be the first or the last profile of a loft")
+    ws = list(wires)
+    if pts and pts[0] == 0:
+        ws = ws[::-1]                                   # a loft from a point is one to it, the other way round
+    apex = None
+    if isinstance(ws[-1], Point) or shape_type(ws[-1]) == "vertex":
+        apex = tuple(map(float, vertex_points(ws.pop())[0]))
+    if apex is None and len(ws) < 2 or not ws:
+        raise KernelError("Select at least two profiles, in order")
+    try:
+        return Body(sr.loft(_sections(ws), bool(ruled), _feature("loft"), apex))
+    except sr.SpringrepError as e:
+        raise KernelError(f"Loft failed — try profiles with similar shapes ({e})") from e
+
+
+
+def _chain_face(chain: Chain) -> SketchFace:
+    """The flat region a closed chain of lines and arcs bounds, on the plane they lie in."""
+    es = edges(chain)
+    pts = np.vstack([edge_points(e, 8) for e in es])
+    ctr = pts.mean(0)
+    _u, sv, vt = np.linalg.svd(pts - ctr)
+    if sv[-1] > 1e-7 * max(1.0, sv[0]):
+        raise KernelError("The wire isn't flat")
+    n = vt[2]
+    pl = Plane(ctr, vt[0], n)
+    loop = []
+    for e in es:
+        a, m, b = _edge_at(e, [0.0, 0.5, 1.0])[0]
+        loop.append((e, a, m, b))
+    # end to end: orient each edge from where the last ended
+    path, tail = [], None
+    first_a, first_b = loop[0][1], loop[0][3]
+    if len(loop) > 1:
+        nxt = loop[1]
+        if min(np.linalg.norm(first_a - nxt[1]), np.linalg.norm(first_a - nxt[3])) < \
+                min(np.linalg.norm(first_b - nxt[1]), np.linalg.norm(first_b - nxt[3])):
+            loop[0] = (loop[0][0], first_b, loop[0][2], first_a)
+    for k, (e, a, m, b) in enumerate(loop):
+        if tail is not None and np.linalg.norm(b - tail) < np.linalg.norm(a - tail):
+            a, b = b, a
+        tail = b
+        ua, um, ub = pl.to_local(a), pl.to_local(m), pl.to_local(b)
+        if curve_type(e) == "line":
+            path.append(("line", ua, ub, f"e{k}"))
+        elif curve_type(e) == "circle":
+            if math.dist(ua, ub) < 1e-9:                      # a whole circle
+                c = edge_info(e)["center"]
+                cu = pl.to_local(c)
+                r = math.dist(cu, ua)
+                a0 = math.atan2(ua[1] - cu[1], ua[0] - cu[0])
+                path.append(("arc", cu, r, a0, math.tau, f"e{k}"))
+            else:
+                path.append(("arc", *_arc_through(ua, um, ub), f"e{k}"))
+        else:
+            raise NotSupported(f"springrep backend: a face bounded by {curve_type(e)} edges isn't supported yet")
+    return SketchFace(pl, sr.Region([_ccw(path)]))

@@ -782,6 +782,24 @@ fn sweep_along(py: Python<'_>, profile: &Profile, frame: &Frame, legs: &Bound<'_
     Ok(brep(py.detach(|| sweep::along(&profile.p, &frame.f, &out, feature)).map_err(err)?))
 }
 
+/// A solid lofted through sections [(profile, frame)] in order: ruled (straight between them) or smooth. Holes
+/// are lofted with the hole at their place in the next section. With `apex`, on to that point beyond the last.
+#[pyfunction]
+#[pyo3(signature = (sections, ruled, feature, apex=None))]
+fn loft(py: Python<'_>, sections: Vec<(PyRef<'_, Profile>, PyRef<'_, Frame>)>, ruled: bool, feature: &str,
+        apex: Option<&Bound<'_, PyAny>>) -> PyResult<Brep> {
+    let secs: Vec<::springrep::loft::Section> =
+        sections.iter().map(|(p, f)| ::springrep::loft::Section::new(p.p.clone(), f.f)).collect();
+    let apex = apex.map(v3).transpose()?;
+    let b = py
+        .detach(|| match apex {
+            Some(a) => ::springrep::loft::loft_to_point(&secs, a, ruled, feature),
+            None => ::springrep::loft::loft(&secs, ruled, feature),
+        })
+        .map_err(err)?;
+    Ok(brep(b))
+}
+
 /// The profile, placed in `frame`, turned by `angle` radians about the axis through `origin` along `axis`.
 #[pyfunction]
 fn revolve(
@@ -875,6 +893,7 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(extrude, m)?,
         wrap_pyfunction!(revolve, m)?,
         wrap_pyfunction!(sweep_along, m)?,
+        wrap_pyfunction!(loft, m)?,
         wrap_pyfunction!(union, m)?,
         wrap_pyfunction!(difference, m)?,
         wrap_pyfunction!(intersection, m)?,
