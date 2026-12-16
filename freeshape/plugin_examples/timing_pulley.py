@@ -50,18 +50,16 @@ def pulley_arcs(profile, teeth, clearance=0.0):
 
 def arcs_face(arcs, plane):
     """A flat face on `plane` from a closed chain of 3-point arcs."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
-    from OCP.GC import GC_MakeArcOfCircle
-    from OCP.gp import gp_Pnt
-    pt = lambda q: gp_Pnt(*map(float, plane.to_world(*q)))  # noqa: E731
-    mw = BRepBuilderAPI_MakeWire()
+    from freeshape import kernel as K
+    pt = lambda q: tuple(map(float, plane.to_world(*q)))  # noqa: E731
+    segments = []
     first = pt(arcs[0][0])
     prev = first
     for i, (a, m, b) in enumerate(arcs):
         end = first if i == len(arcs) - 1 else pt(b)
-        mw.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(prev, pt(m), end).Value()).Edge())
+        segments.append(("arc", prev, pt(m), end))
         prev = end
-    return BRepBuilderAPI_MakeFace(mw.Wire(), True).Face()
+    return K.face_from_wire(K.wire_from_segments(segments))
 
 
 def register(api):
