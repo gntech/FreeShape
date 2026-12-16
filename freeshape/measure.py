@@ -8,9 +8,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
 
 from . import kernel as K
 from .expr import fmt
@@ -19,31 +16,12 @@ from . import units as U
 PLA, ALU, STEEL = 1.24e-3, 2.70e-3, 7.85e-3     # g / mm³
 
 
-def _v(p):
-    return np.array([p.X(), p.Y(), p.Z()])
-
-
 def _geom(kind, shape):
     """Simple geometric description: plane / line / circle / cylinder / other."""
     if kind in ("face", "region"):
-        ad = BRepAdaptor_Surface(shape)
-        t = ad.GetType()
-        if t == GeomAbs_Plane:
-            pl = K.planar_face_plane(shape)
-            return {"type": "plane", "p": pl.origin, "n": pl.normal}
-        if t == GeomAbs_Cylinder:
-            cy = ad.Cylinder()
-            return {"type": "cylinder", "p": _v(cy.Axis().Location()), "d": _v(cy.Axis().Direction()),
-                    "r": cy.Radius()}
+        return K.face_geometry(shape)
     if kind == "edge":
-        ad = BRepAdaptor_Curve(shape)
-        t = ad.GetType()
-        if t == GeomAbs_Line:
-            ln = ad.Line()
-            return {"type": "line", "p": _v(ln.Location()), "d": _v(ln.Direction())}
-        if t == GeomAbs_Circle:
-            ci = ad.Circle()
-            return {"type": "circle", "p": _v(ci.Location()), "d": _v(ci.Axis().Direction()), "r": ci.Radius()}
+        return K.edge_geometry(shape)
     return {"type": "other"}
 
 
@@ -53,19 +31,14 @@ def _angle(a, b, acute=True):
 
 
 def _min_dist(a, b):
-    d = BRepExtrema_DistShapeShape(a, b)
-    d.Perform()
-    if not d.IsDone() or d.NbSolution() == 0:
-        return None
-    return d.Value(), _v(d.PointOnShape1(1)), _v(d.PointOnShape2(1))
+    return K.min_distance(a, b)
 
 
 def _single(kind, shape, name=None):
     rows = []
     if kind == "vertex":
-        from OCP.BRep import BRep_Tool
-        q = BRep_Tool.Pnt_s(shape)
-        return {"title": "Vertex", "rows": [("Position", f"({fmt(q.X(), 3)}, {fmt(q.Y(), 3)}, {fmt(q.Z(), 3)})")],
+        x, y, z = (float(c) for c in K.vertex_point(shape))
+        return {"title": "Vertex", "rows": [("Position", f"({fmt(x, 3)}, {fmt(y, 3)}, {fmt(z, 3)})")],
                 "line": None}
     g = _geom(kind, shape)
     if kind in ("face", "region"):
