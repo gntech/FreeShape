@@ -1264,9 +1264,62 @@ def prism(shape, vec):
     return BRepPrimAPI_MakePrism(shape, _vec(vec)).Shape()
 
 
-def box(dx, dy, dz):
-    """A dx × dy × dz box with one corner at the origin."""
-    return BRepPrimAPI_MakeBox(float(dx), float(dy), float(dz)).Shape()
+def box(dx, dy, dz, corner=None):
+    """A dx × dy × dz box with one corner at `corner` (the origin if None)."""
+    if corner is None:
+        return BRepPrimAPI_MakeBox(float(dx), float(dy), float(dz)).Shape()
+    return BRepPrimAPI_MakeBox(_pnt(corner), float(dx), float(dy), float(dz)).Shape()
+
+
+def sphere(radius, centre):
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+    return BRepPrimAPI_MakeSphere(_pnt(centre), float(radius)).Shape()
+
+
+def polygon_face_or_none(points):
+    """polygon_face(), or None when the polygon isn't flat or crosses itself."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
+    mp = BRepBuilderAPI_MakePolygon()
+    for p in points:
+        mp.Add(_pnt(p))
+    mp.Close()
+    mf = BRepBuilderAPI_MakeFace(mp.Wire(), True)
+    return mf.Face() if mf.IsDone() else None
+
+
+def outline_face(segments):
+    """A flat face from a closed chain of segments, each a list of 3D points: two make a straight line (left out
+    if they're the same point), more a smooth curve through them."""
+    from OCP.GeomAPI import GeomAPI_PointsToBSpline
+    try:
+        from OCP.TColgp import TColgp_Array1OfPnt
+    except ImportError:  # OCP >= 8 exposes NCollection templates directly
+        from OCP.OCP.collections import Array1_gp_Pnt as TColgp_Array1OfPnt
+    mw = BRepBuilderAPI_MakeWire()
+    for w in segments:
+        if len(w) == 2:
+            if np.linalg.norm(w[1] - w[0]) < 1e-9:
+                continue
+            e = BRepBuilderAPI_MakeEdge(_pnt(w[0]), _pnt(w[1])).Edge()
+        else:
+            arr = TColgp_Array1OfPnt(1, len(w))
+            for i, q in enumerate(w, 1):
+                arr.SetValue(i, _pnt(q))
+            e = BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(arr, 3, 8).Curve()).Edge()
+        mw.Add(e)
+    if not mw.IsDone():
+        raise KernelError("The outline's segments don't join up end to end")
+    mf = BRepBuilderAPI_MakeFace(mw.Wire(), True)
+    if not mf.IsDone():
+        raise KernelError("The outline isn't flat or crosses itself")
+    return mf.Face()
+
+
+def circle_face(centre, normal, xdir, radius):
+    """A flat round face about `centre` in the plane square to `normal` (xdir: where its seam starts)."""
+    circ = gp_Circ(gp_Ax2(_pnt(centre), _dir(normal), _dir(xdir)), float(radius))
+    w = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
+    return BRepBuilderAPI_MakeFace(w, True).Face()
 
 
 def _any_touch(shapes) -> bool:
