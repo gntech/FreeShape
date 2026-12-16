@@ -488,7 +488,7 @@ def edges(shape):
         return [SketchEdge(shape.face, shape.loop, k) for k in range(len(shape.face.loops()[shape.loop]))]
     if isinstance(shape, SketchEdge):
         return [shape]
-    if isinstance(shape, Group):
+    if isinstance(shape, (Group, Chain)):
         return [e for x in shape.items for e in edges(x)]
     return []
 
@@ -525,6 +525,8 @@ def shape_type(shape) -> str:
         return "compound"
     if isinstance(shape, Point):
         return "vertex"
+    if isinstance(shape, Chain):
+        return "wire"
     return "shape"
 
 
@@ -573,6 +575,13 @@ def vertex_points(shape):
     if isinstance(shape, (SketchFace, SketchWire, SketchEdge)):
         ends = [e.points([0.0])[0][0] for e in edges(shape)]
         return np.array(ends, float).reshape(-1, 3)
+    if isinstance(shape, (Chain, Group)):
+        pts = [q for x in shape.items for q in vertex_points(x)]
+        out = []
+        for q in pts:
+            if not any(np.linalg.norm(q - o) < 1e-9 for o in out):
+                out.append(q)
+        return np.array(out, float).reshape(-1, 3)
     body = shape if isinstance(shape, Body) else getattr(shape, "body", None)
     if body is None:
         return np.zeros((0, 3))
@@ -588,8 +597,8 @@ def bbox(shape):
     elif isinstance(shape, Sub):
         p = vertex_points(shape) if shape.kind == "vertex" else discretize_edge(shape, 1e-4)
         lo, hi = p.min(axis=0), p.max(axis=0)
-    elif isinstance(shape, (SketchFace, SketchWire, SketchEdge)):
-        pts = np.vstack([e.points(np.linspace(0, 1, 65))[0] for e in edges(shape)])
+    elif isinstance(shape, (SketchFace, SketchWire, SketchEdge, Chain)) and edges(shape):
+        pts = np.vstack([edge_points(e, 64) for e in edges(shape)])
         lo, hi = pts.min(axis=0), pts.max(axis=0)
     elif isinstance(shape, Point):
         lo, hi = shape.p, shape.p
@@ -759,6 +768,8 @@ def _moved(shape, t):
         return SketchWire(_moved(shape.face, t), shape.loop)
     if isinstance(shape, Point):
         return Point(t.point(shape.p))
+    if isinstance(shape, Chain):
+        raise NotSupported("springrep backend: moving a wire of picked edges isn't supported yet")
     if isinstance(shape, Group):
         return compound([_moved(x, t) for x in shape.items])
     raise KernelError("springrep backend: only solids and sketch regions can be moved yet")
@@ -1422,7 +1433,7 @@ def explore(shape, kind):
             return [Sub(body, "vertex", v) for v in _vertex_ids(shape)]
         return [Point(p) for p in vertex_points(shape)]
     if kind == "wire":
-        if isinstance(shape, SketchWire):
+        if isinstance(shape, (SketchWire, Chain)):
             return [shape]
         if isinstance(shape, SketchFace):
             return [SketchWire(shape, i) for i in range(len(shape.loops()))]
@@ -1712,3 +1723,310 @@ def segment_edge(a, b):
         raise KernelError("The edge has no length")
     x = (b - a) / L
     return SketchEdge(_Loops(Plane(a, x, any_perpendicular(x)), [[("line", (0.0, 0.0), (L, 0.0), "segment")]]), 0, 0)
+
+
+# ---------------------------------------------------------------------------------------------------- distances
+def _selection(shape):
+    """(body, kind, ids) of a solid or of faces / edges / a vertex of one, for springrep's distance search."""
+    if isinstance(shape, Body):
+        return shape, "solid", []
+    if isinstance(shape, Sub):
+        return shape.body, {"face": "faces", "edge": "edges", "vertex": "vertices"}[shape.kind], [shape.i]
+    return None
+
+
+def _samples(shape, defl=1e-4):
+    """Points along a sketch shape's edges (for distances to shapes springrep doesn't hold)."""
+    if isinstance(shape, Point):
+        return shape.p.reshape(1, 3)
+    return np.vstack([discretize_edge(e, defl) for e in edges(shape)])
+
+
+def _sketch_nearest(shape, p):
+    """(distance, nearest point) from p to a sketch region, wire, edge or a point."""
+    p = np.asarray(p, float)
+    if isinstance(shape, SketchFace):
+        uv = shape.plane.to_local(p)
+        if shape.region.contains(uv):
+            q = shape.plane.to_world(*uv)
+            return float(np.linalg.norm(p - q)), q
+    pts = _samples(shape)
+    k = int(np.argmin(np.linalg.norm(pts - p, axis=1)))
+    return float(np.linalg.norm(pts[k] - p)), pts[k]
+
+
+def _nearest(shape, p):
+    sel = _selection(shape)
+    if sel is not None:
+        body, kind, ids = sel
+        d, q = body.b.nearest(tuple(map(float, p)), kind, ids)
+        return d, np.array(q, float)
+    if isinstance(shape, Group):
+        return min((_nearest(x, p) for x in shape.items), key=lambda r: r[0])
+    return _sketch_nearest(shape, p)
+
+
+def point_distance(p, shape, missing=1e9) -> float:
+    """Distance from point p to the nearest point of a shape (`missing` if it can't be worked out)."""
+    try:
+        return _nearest(shape, p)[0]
+    except (sr.SpringrepError, KernelError, ValueError):
+        return missing
+
+
+def min_distance(a, b):
+    """(distance, point on a, point on b) between the nearest points of two shapes, or None."""
+    try:
+        sa, sb = _selection(a), _selection(b)
+        if sa is not None and sb is not None:
+            d, pa, pb = sa[0].b.closest(sb[0].b, sa[1], sa[2], sb[1], sb[2])
+            return d, np.array(pa, float), np.array(pb, float)
+        if isinstance(a, Point) or sa is None and sb is not None:       # sample the side springrep doesn't hold
+            best = None
+            for q in _samples(a):
+                d, on_b = _nearest(b, q)
+                if best is None or d < best[0]:
+                    best = (d, q, on_b)
+            return best
+        if sa is not None:
+            r = min_distance(b, a)
+            return None if r is None else (r[0], r[2], r[1])
+        return None
+    except (sr.SpringrepError, KernelError, ValueError):
+        return None
+
+
+def closest_point(a, b):
+    """The point on shape a nearest to shape b; None if it can't be found."""
+    r = min_distance(a, b)
+    return None if r is None else r[1]
+
+
+def _scale_of(face) -> float:
+    lo, hi = bbox(face)
+    return max(1.0, float(np.linalg.norm(hi - lo)))
+
+
+def classify(face, p, tol) -> str:
+    """Where point p, dropped onto the face's surface, is on the face: "in", "on" (its boundary) or "out"."""
+    tol = max(float(tol), 1e-9 * _scale_of(face))
+    if isinstance(face, SketchFace):
+        uv = face.plane.to_local(p)
+        q = face.plane.to_world(*uv)
+        if min(float(np.linalg.norm(q - e)) for e in _samples(face)) <= max(tol, 1e-6 * _scale_of(face)):
+            return "on"
+        return "in" if face.region.contains(uv) else "out"
+    b = face.body.b
+    q = b.face_project(face.i, tuple(map(float, p)))
+    if b.nearest(q, "faces", [face.i])[0] > tol:
+        return "out"
+    es = _face_edges(face.body, face.i)
+    return "on" if es and b.nearest(q, "edges", es)[0] <= tol else "in"
+
+
+def face_contains(face, p, tol=1e-6) -> bool:
+    """Is point p, dropped onto the face's surface, inside the face or on its boundary?"""
+    return classify(face, p, tol) != "out"
+
+
+def point_in_face(face, p, tol=1e-6) -> bool:
+    """Is point p (on the face's surface) inside the face's boundary?"""
+    try:
+        return classify(face, p, tol) == "in"
+    except (sr.SpringrepError, KernelError, ValueError):
+        return False
+
+
+def surface_normal_near(faces, point):
+    """Outward normal, at the point, of the face nearest to it: (normal, distance); None if there is none."""
+    best = None
+    p = np.asarray(point, float)
+    for f in faces:
+        if isinstance(f, SketchFace):
+            n = np.asarray(f.plane.normal, float)
+            d = abs(float((p - f.plane.origin) @ n))
+        else:
+            q = np.array(f.body.b.face_project(f.i, tuple(map(float, p))), float)
+            d = float(np.linalg.norm(p - q))
+            n = np.array(f.body.b.face_normal_near(f.i, tuple(q)), float)
+        if best is None or d < best[1]:
+            best = (n, d)
+    return best
+
+
+def edges_on(shape, edge_list, tol=None):
+    """For each edge, the edge of `shape` it lies along (the same curve, perhaps longer); None if any of them
+    isn't one of shape's edges trimmed."""
+    body = _body(shape)
+    lo, hi = bbox(shape)
+    tol = tol or max(1e-6, 1e-6 * float(np.linalg.norm(hi - lo)))
+    cands = edges(body)
+    out = []
+    for e in edge_list:
+        pts = np.asarray(discretize_edge(e), float)
+        samples = [pts[0], pts[len(pts) // 2], pts[-1]]
+        found = None
+        for c in cands:
+            clo, chi = bbox(c)
+            if any(np.any(q < clo - tol) or np.any(q > chi + tol) for q in samples):
+                continue
+            if all(body.b.nearest(tuple(map(float, q)), "edges", [c.i])[0] <= tol for q in samples):
+                found = c
+                break
+        if found is None:
+            return None
+        out.append(found)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- wires of picked edges
+class Chain:
+    """Edges joined end to end: a wire, of any edges (a solid's, a sketch's), not lying in one plane."""
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = list(items)
+
+
+def _ends(e):
+    p = edge_points(e, 1)
+    return p[0], p[-1]
+
+
+def _join_tol(edge_list) -> float:
+    pts = np.vstack([np.vstack(_ends(e)) for e in edge_list])
+    return max(1e-6, 1e-7 * float(np.linalg.norm(pts.max(0) - pts.min(0))))
+
+
+def make_wire(edge_list):
+    """Join edges into one wire, ordering them end-to-end (they may be picked in any order)."""
+    if not edge_list:
+        raise KernelError("Select a path")
+    tol = 100 * _join_tol(edge_list)
+    remaining = list(edge_list)
+    chain = [remaining.pop(0)]
+    head, tail = _ends(chain[0])
+    changed = True
+    while remaining and changed:
+        changed = False
+        for e in list(remaining):
+            p, q = _ends(e)
+            if np.linalg.norm(p - tail) < tol or np.linalg.norm(q - tail) < tol:
+                chain.append(e)
+                tail = q if np.linalg.norm(p - tail) < np.linalg.norm(q - tail) else p
+            elif np.linalg.norm(p - head) < tol or np.linalg.norm(q - head) < tol:
+                chain.insert(0, e)
+                head = q if np.linalg.norm(p - head) < np.linalg.norm(q - head) else p
+            else:
+                continue
+            remaining.remove(e)
+            changed = True
+    if remaining:
+        raise KernelError("Path edges must connect end to end")
+    return Chain(chain)
+
+
+def chain_wire(edge_list):
+    """The edges, end to end in the order given, as one wire; None if they don't join up."""
+    if not edge_list:
+        return None
+    tol = _join_tol(edge_list) * 10
+    for tail in reversed(_ends(edge_list[0])):          # the first edge either way round
+        for e in edge_list[1:]:
+            p, q = _ends(e)
+            if np.linalg.norm(p - tail) < tol:
+                tail = q
+            elif np.linalg.norm(q - tail) < tol:
+                tail = p
+            else:
+                break
+        else:
+            return Chain(edge_list)
+    return None
+
+
+def join_edges(edge_list, tol=1e-6):
+    """Edges picked one by one, as wires: each run of edges that meet end to end becomes one wire. Edges that
+    branch are left as their own wires."""
+    left = list(edge_list)
+    out = []
+    if not left:
+        return out
+    tol = max(float(tol), _join_tol(left) * 10)
+    while left:
+        run = [left.pop(0)]
+        head, tail = _ends(run[0])
+        grown = True
+        while grown and left and np.linalg.norm(head - tail) > tol:
+            grown = False
+            for i, e in enumerate(left):
+                p, q = _ends(e)
+                if np.linalg.norm(p - tail) < tol or np.linalg.norm(q - tail) < tol:
+                    tail = q if np.linalg.norm(p - tail) < tol else p
+                    run.append(left.pop(i))
+                elif np.linalg.norm(p - head) < tol or np.linalg.norm(q - head) < tol:
+                    head = q if np.linalg.norm(p - head) < tol else p
+                    run.insert(0, left.pop(i))
+                else:
+                    continue
+                grown = True
+                break
+        out.append(Chain(run))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- faces
+def cylinder_face_frame(face):
+    """For a cylindrical face: (axis point, unit axis, radius, z-min, z-max along the axis, is_hole)."""
+    if not isinstance(face, Sub) or face.kind != "face":
+        raise KernelError("Pick a round (cylindrical) face")
+    b = face.body.b
+    s = b.face_surface(face.i)
+    if s["kind"] != "cylinder":
+        raise KernelError("Pick a round (cylindrical) face")
+    p0, d, r = np.array(s["origin"], float), np.array(s["z"], float), float(s["radius"])
+    pts = np.vstack([discretize_edge(e, r * 0.01) for e in edges(face)])
+    zs = (pts - p0) @ d
+    pt = interior_point(face)
+    pt = np.array(b.face_project(face.i, tuple(map(float, pt))), float)
+    n = np.array(b.face_normal_near(face.i, tuple(pt)), float)
+    radial = pt - p0 - ((pt - p0) @ d) * d
+    return p0, d, r, float(zs.min()), float(zs.max()), float(n @ radial) < 0
+
+
+def face_geometry(face) -> dict:
+    """{"type": "plane", "p", "n"}, {"type": "cylinder", "p", "d", "r"} or {"type": "other"}."""
+    pl = planar_face_plane(face)
+    if pl is not None:
+        return {"type": "plane", "p": pl.origin, "n": pl.normal}
+    s = face.body.b.face_surface(face.i)
+    if s["kind"] == "cylinder":
+        return {"type": "cylinder", "p": np.array(s["origin"], float), "d": np.array(s["z"], float),
+                "r": float(s["radius"])}
+    return {"type": "other"}
+
+
+@_k
+def plane_face(plane: Plane, around, size):
+    """A square of a plane, 2·size across, centred where `around` projects onto it."""
+    u0, v0 = plane.to_local(around)
+    s = float(size)
+    c = [(u0 - s, v0 - s), (u0 + s, v0 - s), (u0 + s, v0 + s), (u0 - s, v0 + s)]
+    loop = [("line", c[i], c[(i + 1) % 4], f"side{i}") for i in range(4)]
+    return SketchFace(Plane(np.asarray(plane.origin, float), np.asarray(plane.xdir, float),
+                            np.asarray(plane.normal, float)), sr.Region([loop]))
+
+
+def vertex_point(vertex) -> np.ndarray:
+    return vertex_points(vertex)[0]
+
+
+make_compound = compound
+
+
+@_k
+def scale(shape, centre, factor):
+    """A copy of the shape scaled by `factor` the same in every direction, about `centre`."""
+    f = float(factor)
+    c = np.asarray(centre, float)
+    return Body(_body(shape).b.affine((f * np.eye(3)).tolist(), tuple(c - f * c)))

@@ -19,6 +19,7 @@ use ::springrep::mesh::{MeshOptions, display};
 use ::springrep::profile::region::{Geom, Loop as RLoop, Op, Region as SRegion, Seg};
 use ::springrep::profile::{NamedSegment, Profile as SProfile, ProfileLoop, Segment};
 use ::springrep::topo::{Brep as SBrep, EdgeId, FaceId, SolidId, VertexId};
+use ::springrep::distance::{self, Selection};
 use ::springrep::{blend, boolean, check, codec, measure, primitive, step, sweep};
 
 create_exception!(springrep_py, SpringrepError, PyValueError, "A springrep operation failed.");
@@ -334,6 +335,25 @@ impl Brep {
     fn edge(&self, e: usize) -> PyResult<EdgeId> {
         self.b.edge_ids().nth(e).ok_or_else(|| PyValueError::new_err("no such edge"))
     }
+    fn vertex(&self, v: usize) -> PyResult<VertexId> {
+        self.b.vertex_ids().nth(v).ok_or_else(|| PyValueError::new_err("no such vertex"))
+    }
+
+    /// A selection of the arena: "solid" (insides counted in), "boundary" (every face), or "faces", "edges",
+    /// "vertices" by index.
+    fn selection(&self, kind: &str, ids: &[usize]) -> PyResult<Selection> {
+        Ok(match kind {
+            "solid" => Selection::body(&self.b),
+            "boundary" => Selection::faces(self.b.face_ids()),
+            "faces" => Selection::faces(ids.iter().map(|&f| self.face(f)).collect::<PyResult<Vec<_>>>()?),
+            "edges" => Selection::edges(ids.iter().map(|&e| self.edge(e)).collect::<PyResult<Vec<_>>>()?),
+            "vertices" => match ids {
+                [v] => Selection::vertex(self.vertex(*v)?),
+                _ => return Err(PyValueError::new_err("select one vertex")),
+            },
+            _ => return Err(PyValueError::new_err(format!("unknown selection: {kind}"))),
+        })
+    }
 }
 
 #[pymethods]
@@ -580,6 +600,43 @@ impl Brep {
         let mut hits = hits;
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         Ok(hits)
+    }
+
+    /// (distance, nearest point) from p to a selection of the arena (see `closest` for kinds).
+    #[pyo3(signature = (p, kind="solid", ids=Vec::new()))]
+    fn nearest(&self, py: Python<'_>, p: &Bound<'_, PyAny>, kind: &str, ids: Vec<usize>) -> PyResult<(f64, (f64, f64, f64))> {
+        let p = v3(p)?;
+        let sel = self.selection(kind, &ids)?;
+        let c = py
+            .detach(|| -> ::springrep::Result<distance::Closest> {
+                if kind == "solid" {
+                    distance::Nearest::solid(&self.b)?.to(p)
+                } else {
+                    distance::Nearest::of(&self.b, &sel)?.to(p)
+                }
+            })
+            .map_err(err)?;
+        Ok((c.distance, t3(c.on_b)))
+    }
+
+    /// (distance, point of this, point of other) at the closest approach of a selection of this arena and one of
+    /// other's. Kinds: "solid" (insides counted in: solids that share material are at 0), "boundary", "faces",
+    /// "edges", "vertices" (with ids).
+    #[pyo3(signature = (other, kind="solid", ids=Vec::new(), other_kind="solid", other_ids=Vec::new()))]
+    fn closest(&self, py: Python<'_>, other: &Brep, kind: &str, ids: Vec<usize>, other_kind: &str,
+               other_ids: Vec<usize>) -> PyResult<(f64, (f64, f64, f64), (f64, f64, f64))> {
+        let (sa, sb) = (self.selection(kind, &ids)?, other.selection(other_kind, &other_ids)?);
+        let c = py
+            .detach(|| distance::closest(&self.b, &sa, &other.b, &sb))
+            .map_err(err)?;
+        Ok((c.distance, t3(c.on_a), t3(c.on_b)))
+    }
+
+    /// The point of the face's surface (not bounded by its edges) nearest p.
+    fn face_project(&self, f: usize, p: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64)> {
+        let face = self.b.face(self.face(f)?);
+        let uv = face.surface.project(v3(p)?);
+        Ok(t3(face.surface.eval(uv.x, uv.y)))
     }
 
     /// Where a point is: "inside", "on" (the boundary, within the tolerance) or "outside".
