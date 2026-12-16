@@ -40,9 +40,6 @@ def _show(v):
 def region_touching(sr, eid):
     """Index of the sketch region whose outline runs along sketch entity `eid` (the smallest such region, so a
     hole's circle picks the hole rather than the plate around it), or None."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.gp import gp_Pnt
     try:
         pts = sr.sketch.polyline(eid, 16)
     except Exception:
@@ -51,15 +48,12 @@ def region_touching(sr, eid):
         return None
     u, v = pts[len(pts) // 2]
     P = sr.plane.to_world(u, v)
-    vert = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, P))).Vertex()
     best = None
     for ri, face in enumerate(sr.regions):
         dd = None
         for e in K.edges(face):
-            ext = BRepExtrema_DistShapeShape(vert, e)
-            if ext.IsDone():
-                d = ext.Value()
-                dd = d if dd is None else min(dd, d)
+            d = K.point_distance(P, e)
+            dd = d if dd is None else min(dd, d)
         if dd is not None and dd < 1e-5 * max(1.0, float(np.linalg.norm(P))) + 1e-6:
             area = K.face_info(face).get("area", 0.0)
             if best is None or area < best[0]:
@@ -3919,7 +3913,7 @@ class FeatureDialog(_ResizableFrame):
         end = p.get("end", "full")
         if not (end in ("one", "two") or end in F.UP_TO):
             return []
-        profs = [f for f in F._profiles(self.base_state, p) if f.ShapeType() == 4]
+        profs = [f for f in F._profiles(self.base_state, p) if K.shape_type(f) == "face"]
         if not profs:
             return []
         a, d = F.resolve_axis(self.base_state, p.get("axis", {}))

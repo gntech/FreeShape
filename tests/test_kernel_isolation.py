@@ -37,7 +37,6 @@ OCP_IMPORTS = {
     "selection_tools.py",
     "sheetmetal.py",
     "stdparts.py",
-    "ui/dialogs.py",
     "ui/mainwindow.py",
 }
 
@@ -61,7 +60,6 @@ SHAPE_METHOD_CALLS = {
     "measure_value.py": 1,
     "more_features.py": 11,
     "plugin_examples/lighten.py": 1,
-    "ui/dialogs.py": 1,
     "ui/mainwindow.py": 3,
     "ui/viewport.py": 2,
 }
