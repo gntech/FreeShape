@@ -251,14 +251,32 @@ def is_valid(shape) -> bool:
         return False
 
 
+def unify(shape):
+    """Merge coplanar faces / collinear edges left behind by booleans (raises if that fails)."""
+    u = ShapeUpgrade_UnifySameDomain(shape, True, True, True)
+    u.Build()
+    return u.Shape()
+
+
 def clean(shape):
-    """Merge coplanar faces / collinear edges left behind by booleans."""
+    """unify(), or the shape as it was if that fails."""
     try:
-        u = ShapeUpgrade_UnifySameDomain(shape, True, True, True)
-        u.Build()
-        return u.Shape()
+        return unify(shape)
     except Exception:
         return shape
+
+
+def face_contains(face, p, tol=1e-6) -> bool:
+    """Is point p, dropped onto the face's surface, inside the face or on its boundary?"""
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+    from OCP.gp import gp_Pnt2d
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    pr = GeomAPI_ProjectPointOnSurf(_pnt(p), BRep_Tool.Surface_s(face))
+    if pr.NbPoints() < 1:
+        return False
+    u, v = pr.LowerDistanceParameters()
+    return BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), tol).State() in (TopAbs_IN, TopAbs_ON)
 
 
 # --------------------------------------------------------------------------- shape identity and kind
@@ -4000,15 +4018,24 @@ def cylinder(base, direction, radius, height):
     return BRepPrimAPI_MakeCylinder(ax, float(radius), float(height)).Shape()
 
 
-def prism_from_points(points, vec):
-    """A solid: the flat polygon through `points` (in order) swept along the vector `vec`."""
+def polygon_face(points):
+    """The flat face inside the closed polygon through `points` (in order)."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
     poly = BRepBuilderAPI_MakePolygon()
     for q in points:
         poly.Add(_pnt(q))
     poly.Close()
-    face = BRepBuilderAPI_MakeFace(poly.Wire(), True).Face()
-    return BRepPrimAPI_MakePrism(face, _vec(vec)).Shape()
+    return BRepBuilderAPI_MakeFace(poly.Wire(), True).Face()
+
+
+def prism_from_points(points, vec):
+    """A solid: the flat polygon through `points` (in order) swept along the vector `vec`."""
+    return BRepPrimAPI_MakePrism(polygon_face(points), _vec(vec)).Shape()
+
+
+def revolve_shape(shape, axis_p, axis_d, angle_rad):
+    """A shape swept round the axis through axis_p along axis_d by angle_rad radians."""
+    return BRepPrimAPI_MakeRevol(shape, gp_Ax1(_pnt(axis_p), _dir(axis_d)), angle_rad).Shape()
 
 
 def cone(base, direction, r1, r2, height):
