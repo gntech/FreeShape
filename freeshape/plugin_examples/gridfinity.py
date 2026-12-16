@@ -21,33 +21,26 @@ MAGNET_D, MAGNET_DEPTH, MAGNET_AT = 6.5, 2.4, 13.0
 
 def _rrect(cx, cy, w, h, r, z):
     """A rounded rectangle wire in the plane at height z."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
-    from OCP.GC import GC_MakeArcOfCircle
-    from OCP.gp import gp_Pnt
+    from freeshape import kernel as K
     r = max(0.05, min(r, w / 2 - 1e-3, h / 2 - 1e-3))
     x0, x1, y0, y1 = cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
     k = r * (1 - math.sqrt(0.5))
-    P = lambda x, y: gp_Pnt(x, y, z)  # noqa: E731
-    mw = BRepBuilderAPI_MakeWire()
+    P = lambda x, y: (x, y, z)  # noqa: E731
+    segments = []
     pts = [((x0 + r, y0), (x1 - r, y0)), ((x1, y0 + r), (x1, y1 - r)),
            ((x1 - r, y1), (x0 + r, y1)), ((x0, y1 - r), (x0, y0 + r))]
     mids = [(x1 - k, y0 + k), (x1 - k, y1 - k), (x0 + k, y1 - k), (x0 + k, y0 + k)]
     for i, (a, b) in enumerate(pts):
-        mw.Add(BRepBuilderAPI_MakeEdge(P(*a), P(*b)).Edge())
+        segments.append(("line", P(*a), P(*b)))
         nxt = pts[(i + 1) % 4][0]
-        arc = GC_MakeArcOfCircle(P(*b), P(*mids[i]), P(*nxt)).Value()
-        mw.Add(BRepBuilderAPI_MakeEdge(arc).Edge())
-    return mw.Wire()
+        segments.append(("arc", P(*b), P(*mids[i]), P(*nxt)))
+    return K.wire_from_segments(segments)
 
 
 def _loft(cx, cy, w, h, r, sections):
     """A solid through rounded rectangles: sections are (z, inset); straight (ruled) between them."""
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
-    ts = BRepOffsetAPI_ThruSections(True, True)
-    for z, inset in sections:
-        ts.AddWire(_rrect(cx, cy, w - 2 * inset, h - 2 * inset, r - inset, z))
-    ts.Build()
-    return ts.Shape()
+    from freeshape import kernel as K
+    return K.thru_sections([_rrect(cx, cy, w - 2 * inset, h - 2 * inset, r - inset, z) for z, inset in sections])
 
 
 def bin_solid(fs, nx, ny, units, wall=1.2, floor=1.0, div_x=0, div_y=0, lip=True, magnets=False):

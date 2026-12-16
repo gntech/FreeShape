@@ -26,7 +26,6 @@ KERNEL_DIRS = {"kernel"}
 # Files that still import OCP. api.py hands OCP to plugin authors, so it is a public interface and keeps it.
 OCP_IMPORTS = {
     "api.py",
-    "plugin_examples/gridfinity.py",
     "plugin_examples/timing_pulley.py",
 }
 
