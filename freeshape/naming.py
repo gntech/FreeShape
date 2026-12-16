@@ -42,9 +42,9 @@ class Names:
             seen = {}                  # hash -> [(edge, [face index])]
             for i, f in enumerate(self.faces):
                 for e in K.edges(f):
-                    lst = seen.setdefault(hash(e), [])
+                    lst = seen.setdefault(K.shape_key(e), [])
                     for item in lst:
-                        if item[0].IsSame(e):
+                        if K.same(item[0], e):
                             if i not in item[1]:
                                 item[1].append(i)
                             break
@@ -62,7 +62,7 @@ class Names:
 
     def edge_name_of(self, edge):
         edges, _ = self._edge_names()
-        return next((nm for e, nm in edges.get(hash(edge), ()) if e.IsSame(edge)), None)
+        return next((nm for e, nm in edges.get(K.shape_key(edge), ()) if K.same(e, edge)), None)
 
     def edges_named(self, name):
         return list(self._edge_names()[1].get(name, ()))
@@ -71,9 +71,9 @@ class Names:
         if self._index is None:
             self._index = {}
             for i, f in enumerate(self.faces):
-                self._index.setdefault(hash(f), []).append(i)
-        for i in self._index.get(hash(face), ()):
-            if self.faces[i].IsSame(face):
+                self._index.setdefault(K.shape_key(f), []).append(i)
+        for i in self._index.get(K.shape_key(face), ()):
+            if K.same(self.faces[i], face):
                 return self.names[i]
         return None
 
@@ -94,13 +94,13 @@ _REG: "weakref.WeakValueDictionary[int, Names]" = weakref.WeakValueDictionary()
 
 def _record(shape, faces, names) -> Names:
     rec = Names(shape, faces, names)
-    _REG[hash(shape)] = rec
+    _REG[K.shape_key(shape)] = rec
     return rec
 
 
 def lookup(shape) -> Names | None:
-    rec = _REG.get(hash(shape))
-    return rec if rec is not None and rec.shape.IsSame(shape) else None
+    rec = _REG.get(K.shape_key(shape))
+    return rec if rec is not None and K.same(rec.shape, shape) else None
 
 
 def face_name(shape, face):
@@ -136,11 +136,7 @@ def named(shape, name, kind):
 def _surface_of(face):
     """(Geom surface object, analytic key or None) of a face. Faces trimmed by a boolean or fillet usually keep the
     very same surface object; failing that, planes and cylinders are compared by their equations."""
-    from OCP.BRep import BRep_Tool
-    try:
-        geom = BRep_Tool.Surface_s(face)
-    except Exception:
-        geom = None
+    geom = K.surface_handle(face)
     info = K.face_info(face)
     key = None
     if "n" in info:
@@ -177,8 +173,7 @@ def _overlap(a, b, pad):
 
 
 def _tshape_key(face):
-    from OCP.TopLoc import TopLoc_Location
-    return hash(face.Located(TopLoc_Location()))
+    return K.unplaced_key(face)
 
 
 # --------------------------------------------------------------------------- passing names on after a feature
@@ -193,7 +188,7 @@ def carry(state, before):
     out = {}
     for pid, part in state.parts.items():
         own = prev.get(pid) or (prev.get(pid.split(".")[0]) if "." in pid else None)
-        if own is not None and own.shape.IsSame(part.shape):
+        if own is not None and K.same(own.shape, part.shape):
             out[pid] = own
             continue
         srcs = ([own] if own is not None else []) + gone + tools
@@ -213,14 +208,14 @@ def _carry(shape, srcs, own=None) -> Names:
     for src in srcs:
         for f, nm in zip(src.faces, src.names):
             if nm:
-                by_hash.setdefault(hash(f), []).append((f, nm))
+                by_hash.setdefault(K.shape_key(f), []).append((f, nm))
                 by_tshape.setdefault(_tshape_key(f), nm)
-    if own is not None and len(own.faces) == len(faces) and not any(hash(f) in by_hash for f in faces) and _same_layout(own.faces, faces):
+    if own is not None and len(own.faces) == len(faces) and not any(K.shape_key(f) in by_hash for f in faces) and _same_layout(own.faces, faces):
         # the part moved, or was copied and moved, as a whole (a Transform makes a fresh copy, face for face)
         return _record(shape, faces, list(own.names))
     rest = []
     for i, f in enumerate(faces):
-        hit = next((nm for g, nm in by_hash.get(hash(f), ()) if g.IsSame(f)), None)
+        hit = next((nm for g, nm in by_hash.get(K.shape_key(f), ()) if K.same(g, f)), None)
         if hit is None:
             hit = by_tshape.get(_tshape_key(f))     # the same face moved (a Transform, a pattern's copy)
         if hit is None:
@@ -323,14 +318,7 @@ class CurveLocator:
 
 
 def _edge_points(edge, n=5):
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    ad = BRepAdaptor_Curve(edge)
-    t0, t1 = ad.FirstParameter(), ad.LastParameter()
-    out = []
-    for k in range(n):
-        p = ad.Value(t0 + (t1 - t0) * k / (n - 1))
-        out.append([p.X(), p.Y(), p.Z()])
-    return np.asarray(out, float)
+    return K.edge_sample(edge, n)
 
 
 def name_sweep(fid, body, sketches, normal=None, axis=None) -> Names:
