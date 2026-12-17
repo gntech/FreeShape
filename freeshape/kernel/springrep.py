@@ -620,10 +620,31 @@ def fillet(shape, edge_list, radius, radius2=None, propagate=True):
 
 @_k
 def chamfer(shape, edge_list, dist, mode="equal", dist2=None, angle=None, flip=False, propagate=None):
-    if mode != "equal":
-        raise KernelError("springrep backend: only equal-distance chamfers are supported yet")
+    """Bevel the edges: 'equal' (dist on both faces), 'two' (dist on one face, dist2 on the other) or 'angle'
+    (dist on one face, at `angle` degrees to it); flip swaps which face is measured from."""
+    if not edge_list:
+        raise KernelError("Select edges to chamfer")
+    if dist <= 0 or (mode == "two" and (dist2 or 0) <= 0):
+        raise KernelError("Distance must be positive")
+    if mode == "angle" and not (0 < float(angle or 0) < 90):
+        raise KernelError("Angle must be between 0° and 90°")
     body, es = _edge_indices(shape, edge_list)
-    return Body(sr.chamfer_edges(body.b, es, float(dist), _feature("chamfer")))
+    feat = _feature("chamfer")
+    if mode == "equal":
+        return Body(sr.chamfer_edges(body.b, es, float(dist), feat))
+    # one edge at a time, measured from a face; the edges still to do found again by where their middles were
+    mids = [edge_midpoint(Sub(body, "edge", e)) for e in es]
+    b = body.b
+    for m in mids:
+        here = Body(b)
+        e = min(edges(here), key=lambda x: float(np.linalg.norm(edge_midpoint(x) - m)))
+        fs = b.edge_faces(e.i)
+        first = fs[1] if flip and len(fs) > 1 else fs[0]
+        if mode == "two":
+            b = sr.chamfer_two(b, e.i, first, float(dist), float(dist2), feat)
+        else:
+            b = sr.chamfer_angle(b, e.i, first, float(dist), math.radians(float(angle)), feat)
+    return Body(b)
 
 
 # ---------------------------------------------------------------------------------------------------- topology

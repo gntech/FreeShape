@@ -859,6 +859,20 @@ fn chamfer_edges(py: Python<'_>, body: &Brep, edges: Vec<usize>, distance: f64, 
     Ok(brep(py.detach(|| blend::chamfer_edges(&body.b, &es, distance, feature)).map_err(err)?))
 }
 
+/// The edge bevelled `along_first` back on face `first`'s side and `along_other` on the other face's.
+#[pyfunction]
+fn chamfer_two(py: Python<'_>, body: &Brep, edge: usize, first: usize, along_first: f64, along_other: f64, feature: &str) -> PyResult<Brep> {
+    let (e, f) = (body.edge(edge)?, body.face(first)?);
+    Ok(brep(py.detach(|| blend::chamfer_two_edges(&body.b, e, f, along_first, along_other, feature)).map_err(err)?))
+}
+
+/// The edge bevelled `distance` back on face `first`'s side, the bevel leaving that face at `angle` radians.
+#[pyfunction]
+fn chamfer_angle(py: Python<'_>, body: &Brep, edge: usize, first: usize, distance: f64, angle: f64, feature: &str) -> PyResult<Brep> {
+    let (e, f) = (body.edge(edge)?, body.face(first)?);
+    Ok(brep(py.detach(|| blend::chamfer_distance_angle(&body.b, e, f, distance, angle, feature)).map_err(err)?))
+}
+
 /// The solid hollowed to a wall `thickness` thick, open through the faces `open` (indices); the wall inside the
 /// solid, or outside it when `outward`. The cavity's faces are named "feature.inner".
 #[pyfunction]
@@ -909,6 +923,8 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(union_all, m)?,
         wrap_pyfunction!(fillet_edges, m)?,
         wrap_pyfunction!(chamfer_edges, m)?,
+        wrap_pyfunction!(chamfer_two, m)?,
+        wrap_pyfunction!(chamfer_angle, m)?,
         wrap_pyfunction!(shell, m)?,
         wrap_pyfunction!(read_step, m)?,
         wrap_pyfunction!(from_bytes, m)?,
