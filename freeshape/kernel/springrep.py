@@ -558,7 +558,21 @@ def fuse(a, b, check=False, single=False, volume_check=False):
     flat = _region_op(a, b, "add")
     if flat is not None:
         return flat
-    return Body(sr.union(_body(a).b, _body(b).b))
+    ba, bb = _body(a).b, _body(b).b
+    if len(ba.solid_ids()) > 1 or len(bb.solid_ids()) > 1:
+        return Body(sr.union_all(_solid_list(ba) + _solid_list(bb)))
+    return Body(sr.union(ba, bb))
+
+
+def _solid_list(b):
+    return [b] if len(b.solid_ids()) == 1 else [b.solid(i) for i in b.solid_ids()]
+
+
+def _fused(b):
+    """A body of several solids as one operand of a boolean. A compound may hold solids that touch, which in one
+    springrep arena is a solid passing through itself; fused, they are a valid operand that takes away, or keeps,
+    the same material."""
+    return b if len(b.solid_ids()) < 2 else sr.union_all(_solid_list(b))
 
 
 @_k
@@ -566,14 +580,7 @@ def cut(a, b, check=False, volume_check=False):
     flat = _region_op(a, b, "cut")
     if flat is not None:
         return flat
-    ba, bb = _body(a).b, _body(b).b
-    try:
-        return Body(sr.difference(ba, bb))
-    except sr.SpringrepError:
-        if len(bb.solid_ids()) < 2:
-            raise
-        # (springrep 2.3.1 can fail cutting with several solids that touch each other: fused first, they cut)
-        return Body(sr.difference(ba, sr.union_all([bb.solid(i) for i in bb.solid_ids()])))
+    return Body(sr.difference(_body(a).b, _fused(_body(b).b)))
 
 
 @_k
@@ -581,7 +588,7 @@ def common(a, b, check=False, volume_check=False):
     flat = _region_op(a, b, "intersect")
     if flat is not None:
         return flat
-    return Body(sr.intersection(_body(a).b, _body(b).b))
+    return Body(sr.intersection(_body(a).b, _fused(_body(b).b)))
 
 
 def clean(shape):
