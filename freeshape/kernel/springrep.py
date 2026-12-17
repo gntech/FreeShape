@@ -781,7 +781,7 @@ def volume(shape) -> float:
 def area_centroid(shape):
     if isinstance(shape, SketchFace):
         a, (u, v) = _region_area_centroid(shape.region)
-        return a, shape.plane.to_world(u, v)
+        return float(a), shape.plane.to_world(float(u), float(v))
     fs = faces(shape)
     if any(isinstance(f, SketchFace) for f in fs):
         ac = [area_centroid(f) for f in fs]
@@ -825,7 +825,7 @@ def face_info(face) -> dict:
         raise KernelError("springrep backend: face_info needs a face")
     b = face.body.b
     s = b.face_surface(face.i)
-    info = {"kind": "face", "area": b.face_area(face.i), "c": list(b.face_centroid(face.i)),
+    info = {"kind": "face", "area": float(b.face_area(face.i)), "c": list(map(float, b.face_centroid(face.i))),
             "type": SURFACE_CODE[_SURFACE_TYPE.get(s["kind"], "other")]}
     if s["kind"] == "plane":
         info["n"] = _outward_normal(face.body, face.i, s).tolist()
@@ -2791,3 +2791,85 @@ def _chain_face(chain: Chain) -> SketchFace:
         else:
             raise NotSupported(f"springrep backend: a face bounded by {curve_type(e)} edges isn't supported yet")
     return SketchFace(pl, sr.Region([_ccw(path)]))
+
+
+# ---------------------------------------------------------------------------------------------------- face edits
+@_k
+def draft(shape, face_list, pull_dir, angle_deg, neutral: Plane):
+    """The faces tilted by angle_deg about where they meet the neutral plane, to draw along pull_dir."""
+    if not face_list:
+        raise KernelError("Select faces to draft")
+    body = _body(shape)
+    ids = []
+    for f in face_list:
+        if not (isinstance(f, Sub) and f.kind == "face" and f.body is body):
+            raise KernelError("springrep backend: the faces must be faces of this solid")
+        ids.append(f.i)
+    try:
+        return Body(body.b.draft(ids, _plane_frame(neutral), tuple(map(float, pull_dir)), math.radians(angle_deg)))
+    except sr.SpringrepError as e:
+        raise KernelError(f"Draft failed — try a smaller angle ({e})") from e
+
+
+def move_face(shape, face, distance):
+    """Push (distance > 0) or pull (distance < 0) a flat face along its normal, growing or cutting the body."""
+    n = outward_normal(face)
+    if n is None:
+        raise KernelError("Move face works on flat faces")
+    if abs(distance) < 1e-9:
+        return shape
+    if distance > 0:
+        return clean(fuse(shape, extrude([face], n, distance)))
+    return clean(cut(shape, extrude([face], -n, -distance)))
+
+
+def _wire_run(wire):
+    """The wire's edges end to end: [(edge, forward)], from its start."""
+    es = edges(wire)
+    if len(es) == 1:
+        return [(es[0], True)]
+    ends = [_ends(e) for e in es]
+    tol = 10 * _join_tol(es)
+    a, b = ends[0]
+    fwd0 = min(np.linalg.norm(b - q) for q in ends[1]) <= min(np.linalg.norm(a - q) for q in ends[1])
+    run, tail = [(es[0], fwd0)], b if fwd0 else a
+    for e, (p, q) in zip(es[1:], ends[1:]):
+        f = np.linalg.norm(p - tail) <= np.linalg.norm(q - tail)
+        run.append((e, f))
+        tail = q if f else p
+    return run
+
+
+def wire_ends(wire):
+    """First and last points of a wire (in its edge order)."""
+    run = _wire_run(wire)
+    (e0, f0), (e1, f1) = run[0], run[-1]
+    a = _ends(e0)[0 if f0 else 1]
+    b = _ends(e1)[1 if f1 else 0]
+    return np.asarray(a, float), np.asarray(b, float)
+
+
+def wire_frames(wire, distances, from_end=False):
+    """Points and unit tangents along a wire at the given arc-length distances from its start (or its end, going
+    back): [(point, tangent)], plus the wire's length and whether it's closed."""
+    run = _wire_run(wire)
+    lens = [edge_length(e) for e, _f in run]
+    length = float(sum(lens))
+    a, b = wire_ends(wire)
+    closed = length > 0 and np.linalg.norm(a - b) < 10 * _join_tol([e for e, _f in run])
+    out = []
+    for s in distances:
+        s = float(min(max(s, 0.0), length))
+        if from_end:
+            s = length - s
+        k, acc = 0, 0.0
+        while k < len(run) - 1 and acc + lens[k] < s:
+            acc += lens[k]
+            k += 1
+        e, f = run[k]
+        t = (s - acc) / lens[k] if lens[k] > 0 else 0.0     # lines and arcs: arc length runs even with the parameter
+        p, d = _edge_at(e, [t if f else 1.0 - t])
+        tang = d[0] if f else -d[0]
+        tang = tang / (np.linalg.norm(tang) or 1.0)
+        out.append((p[0], -tang if from_end else tang))
+    return out, length, bool(closed)

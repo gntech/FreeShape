@@ -637,6 +637,15 @@ impl Brep {
         Ok((c.distance, t3(c.on_a), t3(c.on_b)))
     }
 
+    /// The solid with each face tilted by `angle` radians about the line where it meets the neutral plane
+    /// (`frame`'s xy plane), until its outward normal has a component sin(angle) along `pull`.
+    fn draft(&self, py: Python<'_>, faces: Vec<usize>, frame: &Frame, pull: &Bound<'_, PyAny>, angle: f64) -> PyResult<Brep> {
+        let hinged = faces.iter().map(|&f| Ok((self.face(f)?, frame.f))).collect::<PyResult<Vec<_>>>()?;
+        let pull = v3(pull)?;
+        let b = py.detach(|| ::springrep::edit::draft_faces(&self.b, &hinged, pull, angle)).map_err(err)?;
+        Ok(brep(b))
+    }
+
     /// The point of the face's surface (not bounded by its edges) nearest p.
     fn face_project(&self, f: usize, p: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64)> {
         let face = self.b.face(self.face(f)?);

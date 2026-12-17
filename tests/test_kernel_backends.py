@@ -51,13 +51,13 @@ def test_springrep_supplies_the_core_and_says_what_it_cant_do():
         from freeshape.kernel import interface
         assert K.BACKEND == "springrep"
         assert set(interface.CORE) <= K.CAPABILITIES, set(interface.CORE) - K.CAPABILITIES
-        assert "draft" not in K.CAPABILITIES
+        assert "export_brep" not in K.CAPABILITIES
         try:
-            K.draft(K.box(1, 1, 1), [], 0.0, 3.0, None)
+            K.export_brep([K.box(1, 1, 1)], "unused.brep")
         except K.NotSupported as e:
-            assert isinstance(e, K.KernelError) and "draft" in str(e)
+            assert isinstance(e, K.KernelError) and "export_brep" in str(e)
         else:
-            raise AssertionError("draft should not be supported")
+            raise AssertionError("export_brep should not be supported")
         assert not hasattr(K, "BRepAdaptor_Curve") and not hasattr(K, "GeomAbs_Line")   # no OpenCascade handed out
         assert K.ISO_PITCH["M3"] == 0.5 and K.Plane is K.occ.Plane                          # shared data and types
     """)], FREESHAPE_KERNEL="springrep")
