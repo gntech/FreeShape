@@ -1,10 +1,8 @@
 """The example plugins that come with FreeShape: Gridfinity, timing pulley, Lighten, laser-cut box, batch export."""
-import base64
 import itertools
 import math
 import os
 import sys
-import tempfile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -85,12 +83,8 @@ def _plate_doc():
     plate = fs.subtract(fs.box(120, 80, 5), fs.cylinder(6, 5, at=(20, 20, 0)))
     doc = Document()
     imp = doc.make_feature("import")
-    fd, tmp = tempfile.mkstemp(suffix=".brep")
-    os.close(fd)
-    K.export_brep([plate], tmp)
-    with open(tmp, "rb") as fh:
-        imp["params"].update(data=base64.b64encode(fh.read()).decode(), filename="plate.brep")
-    os.unlink(tmp)
+    brep, meta = K.pack_import([(plate, None, None, {})])
+    imp["params"].update(brep=brep, meta=meta, filename="plate")
     doc.add_feature(imp)
     pid = next(iter(doc.state.parts))
     sh = doc.state.parts[pid].shape

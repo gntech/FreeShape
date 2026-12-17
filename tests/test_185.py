@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
 from freeshape import kernel as K  # noqa: E402
 from freeshape import features as F  # noqa: E402
@@ -125,18 +126,21 @@ def test_feature_list_shows_folders_and_drag_rules():
     assert fl.item(row(v[2])).isHidden()
 
 
-# ------------------------------------------------------------------ BREP
-def test_brep_round_trip_and_import_feature(tmp_path):
+# ------------------------------------------------------------------ BREP and STEP
+@pytest.mark.parametrize("ext", [".brep", ".step"])
+def test_file_round_trip_and_import_feature(tmp_path, ext):
     import base64
+    if ext == ".brep" and "export_brep" not in K.CAPABILITIES:
+        pytest.skip("BREP is OpenCascade's own format: other kernels exchange STEP")
     doc, _ = _doc(nvars=0, nparts=3)
-    path = str(tmp_path / "parts.brep")
+    path = str(tmp_path / ("parts" + ext))
     doc.export(path)
-    back = K.import_brep(path)
+    back = K.import_brep(path) if ext == ".brep" else K.import_step(path)
     assert len(back) == 3
     assert abs(sum(K.mass_props(s)["volume"] for s in back) - 3000) < 1e-6
     d2 = Document()
     f = d2.make_feature("import")
-    f["params"] = {"data": base64.b64encode(open(path, "rb").read()).decode(), "filename": "parts.brep"}
+    f["params"] = {"data": base64.b64encode(open(path, "rb").read()).decode(), "filename": "parts" + ext}
     d2.add_feature(f)
     assert not d2.errors and len(d2.state.parts) == 3
 

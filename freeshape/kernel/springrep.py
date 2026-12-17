@@ -700,6 +700,16 @@ def common(a, b, check=False, volume_check=False):
     return Body(sr.intersection(ba, _fused(bb)))
 
 
+def plain_cut(a, b):
+    """a − b as it comes: springrep's cut makes no checks or repairs to leave out."""
+    return cut(a, b)
+
+
+def plain_common(a, b):
+    """a ∩ b as it comes: springrep's common makes no checks or repairs to leave out."""
+    return common(a, b)
+
+
 def clean(shape):
     """springrep's booleans leave nothing to merge: the shape as it is."""
     return shape
@@ -1256,6 +1266,54 @@ def shape_from_brep(data: bytes):
     return Body(bodies[0])
 
 
+def pack_import(items):
+    """(base64 of the parts in springrep's encoding, [{name, color, faces}]) for an import result. Each part is
+    stored on its own, so parts that touch stay apart."""
+    import base64
+    raw = tag_shape_blob("springrep", sr.to_bytes_all([_body(s).b for s, *_ in items]))
+    meta = [{"name": nm, "color": list(c) if c else None,
+             "faces": {str(k): list(v) for k, v in (fc or {}).items()}} for _s, nm, c, fc in items]
+    return base64.b64encode(raw).decode(), meta
+
+
+_SAVED_KEYS: dict = {}
+_SAVED_PARTS: dict = {}
+
+
+def saved_import_key(brep_b64: str) -> str:
+    """Cache key of a saved import's geometry (worked out once per string)."""
+    import hashlib
+    hit = _SAVED_KEYS.get(id(brep_b64))
+    if hit is None or hit[0] is not brep_b64:
+        if len(_SAVED_KEYS) > 32:
+            _SAVED_KEYS.clear()
+        hit = (brep_b64, "b" + hashlib.sha1(brep_b64.encode()).hexdigest())
+        _SAVED_KEYS[id(brep_b64)] = hit
+    return hit[1]
+
+
+@_k
+def unpack_import(brep_b64: str, meta):
+    """The parts of a saved import: [(solid, name, colour, face colours)]. Remembered by their geometry."""
+    import base64
+    key = saved_import_key(brep_b64)
+    parts = _SAVED_PARTS.get(key)
+    if parts is None:
+        parts = [Body(b) for b in sr.from_bytes(untag_shape_blob(base64.b64decode(brep_b64), "springrep"))]
+        if len(_SAVED_PARTS) > 32:
+            _SAVED_PARTS.clear()
+        _SAVED_PARTS[key] = parts
+    if len(parts) != len(meta):
+        raise KernelError("The imported geometry saved in this file is damaged")
+    return [(s, m.get("name"), tuple(m["color"]) if m.get("color") else None,
+             {int(k): tuple(v) for k, v in (m.get("faces") or {}).items()}) for s, m in zip(parts, meta)]
+
+
+def adopt_import(step_key, brep_b64):
+    """A STEP just converted to saved geometry: nothing is cached on disk here, so only the key is needed."""
+    return saved_import_key(brep_b64)
+
+
 def outer_wire(face):
     """The outer boundary of a face."""
     if isinstance(face, SketchFace):
@@ -1379,6 +1437,20 @@ def polygon_face(points, only_plane=True):
     uv = [tuple(pl.to_local(q)) for q in points]
     loop = [("line", uv[i], uv[(i + 1) % len(uv)], f"e{i}") for i in range(len(uv))]
     return SketchFace(pl, sr.Region([loop]))
+
+
+def polygon_face_or_none(points):
+    """polygon_face(), or None when the polygon isn't flat or crosses itself."""
+    pts = np.asarray(points, float)
+    if len(pts) < 3:
+        return None
+    try:
+        o, n, _x = _newell(pts)
+        if np.abs((pts - o) @ n).max() > 1e-7 * max(float(np.ptp(pts, axis=0).max()), 1.0):
+            return None                                     # not flat
+        return polygon_face(pts)
+    except (KernelError, sr.SpringrepError):
+        return None
 
 
 @_k
@@ -1601,7 +1673,9 @@ _XY = std_plane("Top")
 
 
 def _seg_name(n):
-    return n[0] if isinstance(n, list) and n else n
+    if isinstance(n, list):
+        return n[0] if n else ""
+    return n
 
 
 def _plain(loop):

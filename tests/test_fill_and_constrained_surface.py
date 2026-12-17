@@ -14,15 +14,11 @@ from freeshape.document import Document  # noqa: E402
 from freeshape.sketch import Sketch  # noqa: E402
 
 
-def _import(doc, shape, name="shape.brep"):
-    """Bring a shape in as an imported BREP file (as File ▸ Import does)."""
-    import base64
-    import tempfile
-    path = os.path.join(tempfile.mkdtemp(), name)
-    K.export_brep([shape], path)
+def _import(doc, shape, name="shape"):
+    """Bring a shape in as an import (as File ▸ Import does, saved as exact geometry)."""
     imp = doc.make_feature("import")
-    with open(path, "rb") as fh:
-        imp["params"].update(data=base64.b64encode(fh.read()).decode(), filename=name)
+    brep, meta = K.pack_import([(shape, None, None, {})])
+    imp["params"].update(brep=brep, meta=meta, filename=name)
     doc.add_feature(imp)
     assert not doc.errors, doc.errors
 

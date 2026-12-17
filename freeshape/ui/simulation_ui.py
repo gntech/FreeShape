@@ -120,7 +120,8 @@ class SimRunner(QObject):
 
     def start(self, shape, setup: SIM.Setup):
         self.job = tempfile.mkdtemp(prefix="freeshape_sim_")
-        K.export_brep([shape], os.path.join(self.job, "part.brep"))
+        with open(os.path.join(self.job, "part.shape"), "wb") as fh:
+            fh.write(K.shape_to_brep(shape, triangles=False))
         with open(os.path.join(self.job, "setup.json"), "w", encoding="utf-8") as fh:
             json.dump(SIM.heat_setup_to_dict(setup) if isinstance(setup, SIM.HeatSetup) else SIM.setup_to_dict(setup), fh)
         if os.environ.get("FREESHAPE_NO_SIM_WORKER"):           # tests: run here, now

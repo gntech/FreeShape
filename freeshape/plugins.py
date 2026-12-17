@@ -580,18 +580,10 @@ class CommandContext:
         d = self.doc
         if d is None or not hasattr(d, "features"):
             raise RuntimeError("Open a Part Studio first")
-        import tempfile
         f = d.make_feature("import")
         f["name"] = name
-        fd, tmp = tempfile.mkstemp(suffix=".brep")
-        os.close(fd)
-        try:
-            K.export_brep([shape], tmp)                 # the text BREP an imported .brep file holds
-            with open(tmp, "rb") as fh:
-                data = fh.read()
-        finally:
-            os.unlink(tmp)
-        f["params"].update(data=base64.b64encode(data).decode(), filename=name + ".brep")
+        brep, meta = K.pack_import([(shape, None, None, {})])      # saved as exact geometry, as an import is
+        f["params"].update(brep=brep, meta=meta, filename=name)
         d.add_feature(f)
         return f["id"]
 

@@ -80,7 +80,7 @@ def test_delete_face_heal_removes_a_boss():
     doc = _block_doc(boss=True)
     part = next(iter(doc.state.parts.values()))
     assert abs(_volume(part.shape) - (40 * 20 * 10 + np.pi * 25 * 5)) < 1e-2
-    cyl = _face_ref(doc, lambda i: i["type"] == int(K.GeomAbs_Cylinder))
+    cyl = _face_ref(doc, lambda i: i["type"] == K.SURFACE_CODE["cylinder"])
     top = _face_ref(doc, lambda i: i.get("n") and i["n"][2] > 0.99 and i["area"] < 100)    # the boss's top face
     st, err = _run(doc, "delete_face", faces=[cyl, top], mode="heal")
     assert err is None, err

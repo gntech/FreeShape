@@ -243,7 +243,7 @@ def test_plane_through_a_sketch_line_and_point():
     sr = doc.state.sketches[fid]
     pl = doc.make_feature("plane")
     pl["params"].update(refs=[
-        {"k": "edge", "ref": {"kind": "sketch_curve", "sketch": fid, "entity": ids["l"], "type": int(K.GeomAbs_Line)}},
+        {"k": "edge", "ref": {"kind": "sketch_curve", "sketch": fid, "entity": ids["l"], "type": K.CURVE_CODE["line"]}},
         {"k": "vertex", "ref": F.sketch_point_ref(sr, fid, ids["p"])}])
     doc.add_feature(pl)
     assert not doc.errors, doc.errors

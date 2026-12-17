@@ -1,6 +1,5 @@
 """Split with many tools — planes, curved faces (extended to cut right through), sketch curves — each keeping
 both sides or only the side its arrow points to. Older single-plane splits still work."""
-import base64
 import math
 import os
 import sys
@@ -65,11 +64,9 @@ def test_old_single_plane_splits_still_work():
 
 def _doc_with_cube(tmp):
     doc = Document()
-    path = os.path.join(tmp, "c.brep")
-    K.export_brep([K.box(20, 20, 20, corner=(-10, -10, -10))], path)
     im = doc.make_feature("import")
-    with open(path, "rb") as fh:
-        im["params"].update(data=base64.b64encode(fh.read()).decode(), filename="c.brep")
+    brep, meta = K.pack_import([(K.box(20, 20, 20, corner=(-10, -10, -10)), None, None, {})])
+    im["params"].update(brep=brep, meta=meta, filename="c")
     doc.add_feature(im)
     return doc
 

@@ -92,10 +92,10 @@ def test_imported_geometry_is_stored_once(tmp_path, monkeypatch):
     monkeypatch.setattr(H, "BLOB_MIN", 100)
     doc = Document()
     f = doc.make_feature("import")
-    path = str(tmp_path / "b.brep")
-    K.export_brep([K.box(5, 5, 5)], path)
+    path = str(tmp_path / "b.step")
+    K.export_step([K.box(5, 5, 5)], path)
     with open(path, "rb") as fh:
-        f["params"].update(data=base64.b64encode(fh.read()).decode(), filename="b.brep")
+        f["params"].update(data=base64.b64encode(fh.read()).decode(), filename="b.step")
     doc.add_feature(f)
     assert not doc.errors
     for i in range(3):

@@ -8,6 +8,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from freeshape import api as fs, blend_worker as W, kernel as K  # noqa: E402
 
+pytestmark = pytest.mark.skipif(K.BACKEND != "occ", reason="the helper process guards OpenCascade's own blends")
+
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
@@ -19,13 +21,13 @@ def _fresh(monkeypatch):
 
 
 def _curve(e):
-    return K.BRepAdaptor_Curve(e).GetType()
+    return K.curve_type(e)
 
 
 def _crossed():
     """Two cylinders of different sizes that cross: their junctions are curves in space, not circles."""
     s = fs.union(fs.cylinder(20, 80, at=(0, 0, -40)), fs.cylinder(10, 50, axis=(1, 0, 0)))
-    es = [e for e in K.edges(s) if _curve(e) not in (K.GeomAbs_Line, K.GeomAbs_Circle)]
+    es = [e for e in K.edges(s) if _curve(e) not in ("line", "circle")]
     assert es
     return s, es
 
@@ -64,7 +66,7 @@ def test_simple_edges_are_done_here(monkeypatch):
     f = K.fillet(box, K.edges(box)[:1], 3.0)
     assert K.volume(f) < K.volume(box)
     cyl = fs.cylinder(10, 20)
-    assert K.volume(K.chamfer(cyl, [e for e in K.edges(cyl) if _curve(e) == K.GeomAbs_Circle], 1.0)) < K.volume(cyl)
+    assert K.volume(K.chamfer(cyl, [e for e in K.edges(cyl) if _curve(e) == "circle"], 1.0)) < K.volume(cyl)
 
 
 def test_a_stuck_blend_is_stopped_remembered_and_the_next_one_works(monkeypatch):

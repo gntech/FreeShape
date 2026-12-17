@@ -138,13 +138,13 @@ def test_curve_point_and_tangent():
     part = list(doc.state.parts.values())
     assert len(part) == 2
     cyl = part[1]
-    face = next(f for f in K.faces(cyl.shape) if K.face_info(f)["type"] == int(K.GeomAbs_Cylinder))
+    face = next(f for f in K.faces(cyl.shape) if K.face_info(f)["type"] == K.SURFACE_CODE["cylinder"])
     fref = {"k": "face", "ref": F.make_ref(cyl.id, face, "face", cyl.shape)}
     assert F.plane_type({"type": "auto", "refs": [fref]}) == "tangent"
     pt = {"k": "vertex", "ref": F.make_vertex_ref(cyl.id, (26, 10, 5), cyl.shape)}   # on the +x side of the cylinder
     tan = _plane(doc, refs=[fref, pt])
     assert _is_plane(tan, (26, 10, 5), (1, 0, 0))
-    circ = next(e for e in K.edges(cyl.shape) if K.edge_info(e)["type"] == int(K.GeomAbs_Circle))
+    circ = next(e for e in K.edges(cyl.shape) if K.edge_info(e)["type"] == K.CURVE_CODE["circle"])
     eref = {"k": "edge", "ref": F.make_ref(cyl.id, circ, "edge", cyl.shape)}
     cp = {"k": "vertex", "ref": F.make_vertex_ref(cyl.id, (26, 10, 10), cyl.shape)}
     assert F.plane_type({"type": "auto", "refs": [eref, cp]}) == "curve_point"

@@ -82,6 +82,8 @@ def read_step_in_background(data: bytes, prog: ImportProgress, parent=None, key=
     """Read STEP bytes in a separate process (so the window keeps drawing and Cancel works), leaving the result
     in the kernel's cache for the import that follows. Returns False only if the user cancelled.
     If the background read can't run, it quietly returns True and the import reads the file itself."""
+    if "step_cached" not in K.CAPABILITIES:          # a kernel with no STEP cache to fill: nothing to read ahead
+        return True
     key = key or K.step_cache_key(data)
     if K.step_cached(key) and (K.step_meshes_cached(key) or len(data) < WORKER_MIN_BYTES):
         return True

@@ -987,6 +987,13 @@ fn read_step(py: Python<'_>, text: &[u8], feature: &str) -> PyResult<Brep> {
     Ok(brep(py.detach(|| step::read_part(&t, feature)).map_err(err)?))
 }
 
+/// Several breps in springrep's own binary encoding, kept apart (from_bytes gives them back in order).
+#[pyfunction]
+fn to_bytes_all<'py>(py: Python<'py>, breps: Vec<PyRef<'py, Brep>>) -> Bound<'py, PyBytes> {
+    let v: Vec<_> = breps.iter().map(|b| b.b.clone()).collect();
+    PyBytes::new(py, &codec::to_bytes(&v))
+}
+
 /// The solids to_bytes encoded.
 #[pyfunction]
 fn from_bytes(data: &[u8]) -> PyResult<Vec<Brep>> {
@@ -1032,6 +1039,7 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(thicken, m)?,
         wrap_pyfunction!(sheet_offset, m)?,
         wrap_pyfunction!(from_bytes, m)?,
+        wrap_pyfunction!(to_bytes_all, m)?,
     ] {
         m.add_function(f)?;
     }

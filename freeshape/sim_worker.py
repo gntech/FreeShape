@@ -2,7 +2,7 @@
 
     python -m freeshape.sim_worker job_folder
 
-The folder holds part.brep and setup.json (simulation.setup_to_dict, or heat_setup_to_dict for heat). The worker
+The folder holds part.shape (kernel.shape_to_brep) and setup.json (simulation.setup_to_dict, or heat_setup_to_dict for heat). The worker
 writes result.npz, or error.txt with a message for the user. Progress goes to job_folder/progress (one line per step, DONE at the end) and to stdout
 as lines starting with '@@FS '.
 """
@@ -31,7 +31,8 @@ def run(job):
         import json
         from freeshape import kernel as K, simulation as sim
         say("Reading the part")
-        (shape,) = K.import_brep(os.path.join(job, "part.brep"))[:1]
+        with open(os.path.join(job, "part.shape"), "rb") as fh:
+            shape = K.shape_from_brep(fh.read())
         with open(os.path.join(job, "setup.json"), encoding="utf-8") as fh:
             d = json.load(fh)
         out = os.path.join(job, "result.npz")

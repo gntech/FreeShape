@@ -118,11 +118,12 @@ def _mesh(shape, mesh_size):
     diag = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo)))
     size = mesh_size or diag / 25.0
 
-    fd, path = tempfile.mkstemp(suffix=".brep")
+    brep = "export_brep" in K.CAPABILITIES          # gmsh reads OpenCascade's own format, or else STEP
+    fd, path = tempfile.mkstemp(suffix=".brep" if brep else ".step")
     os.close(fd)
     started = False
     try:
-        K.export_brep([shape], path)
+        (K.export_brep if brep else K.export_step)([shape], path)
         gmsh.initialize(interruptible=False)
         started = True
         gmsh.option.setNumber("General.Terminal", 0)
