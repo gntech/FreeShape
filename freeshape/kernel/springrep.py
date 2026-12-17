@@ -566,7 +566,14 @@ def cut(a, b, check=False, volume_check=False):
     flat = _region_op(a, b, "cut")
     if flat is not None:
         return flat
-    return Body(sr.difference(_body(a).b, _body(b).b))
+    ba, bb = _body(a).b, _body(b).b
+    try:
+        return Body(sr.difference(ba, bb))
+    except sr.SpringrepError:
+        if len(bb.solid_ids()) < 2:
+            raise
+        # (springrep 2.3.1 can fail cutting with several solids that touch each other: fused first, they cut)
+        return Body(sr.difference(ba, sr.union_all([bb.solid(i) for i in bb.solid_ids()])))
 
 
 @_k
@@ -2873,3 +2880,63 @@ def wire_frames(wire, distances, from_end=False):
         tang = tang / (np.linalg.norm(tang) or 1.0)
         out.append((p[0], -tang if from_end else tang))
     return out, length, bool(closed)
+
+
+def edge_polyline(edge, n=32):
+    """Points along an edge for drawing it: a line's two ends, else n + 1 points evenly in its parameter."""
+    return list(edge_points(edge, n))
+
+
+def offset_outline(shape, d, join="arc"):
+    """The wires of a face's (or flat wire's) outline offset by d in its plane, corners joined by arcs. (Corners
+    carried on until the sides meet, "intersection", aren't supported yet.)"""
+    face = _flat(shape) if not isinstance(shape, (SketchWire, Chain)) else wire_face(shape)
+    if face is None:
+        raise KernelError("Couldn't offset that outline")
+    if join != "arc":
+        return _offset_sharp(face, float(d))
+    try:
+        grown = face.region.offset(float(d))
+    except sr.SpringrepError:
+        try:
+            grown = _sharpened(face.region, float(d)).offset(float(d))
+        except (sr.SpringrepError, KernelError) as e:
+            raise KernelError("Couldn't offset that outline") from e
+    if grown.is_empty():
+        raise KernelError("Couldn't offset that outline")
+    out = []
+    for piece in grown.pieces():
+        f = SketchFace(face.plane, piece)
+        out += [SketchWire(f, i) for i in range(len(f.loops()))]
+    return out
+
+
+def _offset_sharp(face: SketchFace, d):
+    """The outline of a region bounded by straight sides, offset by d with each corner carried on until the sides
+    meet: each side moved out (in, for d < 0) and cut where it meets the next."""
+    out = []
+    for piece in face.region.pieces():
+        loops = []
+        for loop in piece.loops():
+            if any(sg[0] != "line" for sg in loop):
+                raise NotSupported("springrep backend: sharp-cornered offsets of curved outlines aren't supported yet")
+            moved = []
+            for sg in loop:
+                a, b = np.asarray(sg[1], float), np.asarray(sg[2], float)
+                t = (b - a) / np.linalg.norm(b - a)
+                nrm = np.array([t[1], -t[0]])                # to the right: away from the material
+                moved.append(("line", tuple(a + d * nrm), tuple(b + d * nrm), _seg_name(sg[3])))
+            pts = []
+            for i in range(len(moved)):
+                x = _line_meet(moved[i - 1], moved[i])
+                pts.append(x if x is not None else moved[i][1])
+            loops.append([("line", pts[i], pts[(i + 1) % len(pts)], moved[i][3]) for i in range(len(pts))])
+        r = sr.Region([_ccw(loops[0])])
+        for hole in loops[1:]:
+            r = r.combine(sr.Region([_ccw(hole)]), "cut")
+        if not r.is_empty():
+            f = SketchFace(face.plane, r)
+            out += [SketchWire(f, i) for i in range(len(f.loops()))]
+    if not out:
+        raise KernelError("Couldn't offset that outline")
+    return out
