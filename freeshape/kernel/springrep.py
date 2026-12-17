@@ -3497,12 +3497,6 @@ def _run_moved(run, d, closed):
     return out
 
 
-def _loop_wire(plane, loop):
-    """A closed loop of segments on a plane as a SketchWire (of the region it bounds)."""
-    f = SketchFace(plane, sr.Region([_ccw(_plain(loop))]))
-    return SketchWire(f, 0)
-
-
 def flat_face_in_wire(wire, normal=None):
     """The flat face inside a closed flat wire."""
     if isinstance(wire, SketchWire):
@@ -3545,11 +3539,11 @@ def thin_outlines(wire, thickness, side="mid", normal=None, thickness2=None):
     # OpenCascade's sense: a positive offset of an open curve goes to the right of it about the normal
     ra, rb = _run_moved(run, a, closed), _run_moved(run, b, closed)
     if closed:
-        wa, wb = _loop_wire(pl, ra), _loop_wire(pl, rb)
+        wa, wb = _loop_wire(ra, pl), _loop_wire(rb, pl)
         return (wa, wb) if abs(_loop_area(ra)) >= abs(_loop_area(rb)) else (wb, wa)
     a1, b1 = _seg_ends(ra[-1])[1], _seg_ends(rb[-1])[1]
     b0, a0 = _seg_ends(rb[0])[0], _seg_ends(ra[0])[0]
     band = ra + [("line", tuple(a1), tuple(b1), "end")] + [_seg_reversed(x) for x in reversed(rb)] + \
         [("line", tuple(b0), tuple(a0), "start")]
     band = [x for x in band if x[0] != "line" or np.linalg.norm(np.subtract(x[2], x[1])) > 1e-9]
-    return _loop_wire(pl, band), None
+    return _loop_wire(band, pl), None
