@@ -173,6 +173,29 @@ def test_sketch_regions(kb):
     assert kb.sketch_regions(TOP, [{"type": "line", "p1": (0, 0), "p2": (1, 0)}]) == []
 
 
+def test_surfaces_from_open_curves(kb):
+    """Open sketch curves swept into surfaces (no solid), which thicken into solids and offset as surfaces."""
+    ell = [{"type": "line", "p1": (0, 0), "p2": (10, 0)}, {"type": "line", "p1": (10, 0), "p2": (10, 5)}]
+    wire = kb.make_wire(kb.make_sketch_edges(TOP, ell))
+    sheet = kb.extrude([wire], np.array([0.0, 0.0, 1.0]), 4.0)
+    assert not kb.solids(sheet) and len(kb.faces(sheet)) == 2
+    assert kb.mass_props(sheet)["area"] == pytest.approx(15 * 4)
+    lo, hi = kb.bbox(sheet)
+    assert np.allclose(lo, (0, 0, 0), atol=1e-6) and np.allclose(hi, (10, 5, 4), atol=1e-6)
+    assert len(kb.tessellate(sheet).tris) > 0
+    # both backends face it the same way: the way it was swept crossed with the curve's tangent
+    on_x = [kb.surface_point_normal(f, (5, 0, 2)) for f in kb.faces(sheet)]
+    (n,) = [n for q, n in on_x if np.allclose(q, (5, 0, 2), atol=1e-9)]
+    assert np.allclose(n, (0, 1, 0), atol=1e-9)
+    thick = kb.thicken_simple(sheet, 1.0)
+    assert 40 < abs(kb.volume(thick)) < 70           # (how its corner is closed differs)
+    tube = kb.revolve([kb.make_wire(kb.make_sketch_edges(std_plane("Front"),
+                                                         [{"type": "line", "p1": (3, 0), "p2": (3, 2)}]))],
+                      np.zeros(3), np.array([0.0, 0.0, 1.0]), 360.0)
+    assert not kb.solids(tube)
+    assert kb.mass_props(tube)["area"] == pytest.approx(2 * math.pi * 3 * 2)
+
+
 def areas(kb, regions):
     return sorted(round(kb.area_centroid(f)[0], 6) for f in regions)
 

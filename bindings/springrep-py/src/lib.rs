@@ -586,9 +586,21 @@ impl Brep {
         (t3(b.min), t3(b.max))
     }
 
-    /// The checker's issues: none for a valid solid.
+    /// The checker's issues: none for a valid solid, or for a valid sheet (an arena of open shells, no solids).
     fn check(&self, py: Python<'_>) -> Vec<String> {
-        py.detach(|| check::check(&self.b)).into_iter().map(|i| i.message).collect()
+        let sheet = self.b.solid_ids().next().is_none() && self.b.face_ids().next().is_some();
+        py.detach(|| if sheet { check::check_sheet(&self.b) } else { check::check(&self.b) })
+            .into_iter()
+            .map(|i| i.message)
+            .collect()
+    }
+
+    /// The shells' faces, one list per shell: for a sheet, its pieces joined edge to edge.
+    fn shell_faces(&self) -> Vec<Vec<usize>> {
+        self.b
+            .shell_ids()
+            .map(|s| self.b.shell(s).faces.iter().map(|f| f.index()).collect())
+            .collect()
     }
 
     /// Where the line through `origin` along `direction` crosses the faces: (t, face), t the signed distance
@@ -709,6 +721,22 @@ impl Brep {
             out.push((id.index(), PyBytes::new(py, &pos), PyBytes::new(py, &nor), PyBytes::new(py, &tri)));
         }
         Ok(out)
+    }
+
+    /// Every face meshed within `linear` (solids' and sheets' alike, which display does only for solids):
+    /// (positions f64 bytes, triangles u32 bytes, [(face index, first triangle, end triangle)]).
+    fn tessellate<'py>(
+        &self,
+        py: Python<'py>,
+        linear: f64,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, Vec<(usize, usize, usize)>)> {
+        let m = py
+            .detach(|| ::springrep::mesh::tessellate(&self.b, &MeshOptions::new(linear, display::ANGLE)))
+            .map_err(err)?;
+        let pos: Vec<u8> = m.positions.iter().flat_map(|p| [p.x, p.y, p.z]).flat_map(|x| x.to_le_bytes()).collect();
+        let tri: Vec<u8> = m.triangles.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+        let faces = m.faces.iter().map(|(f, r)| (f.index(), r.start, r.end)).collect();
+        Ok((PyBytes::new(py, &pos), PyBytes::new(py, &tri), faces))
     }
 
     // -------------------------------------------------------------------------------------- exchange
@@ -883,6 +911,75 @@ fn shell(py: Python<'_>, body: &Brep, open: Vec<usize>, thickness: f64, feature:
     Ok(brep(py.detach(|| ::springrep::edit::shell(&body.b, &fs, thickness, wall, feature)).map_err(err)?))
 }
 
+// ------------------------------------------------------------------------------------------------ sheets
+fn run(segs: &Bound<'_, PyList>) -> PyResult<Vec<NamedSegment>> {
+    segs.iter().enumerate().map(|(i, s)| segment(&s, i)).collect()
+}
+
+/// A sheet: the run of segments (as a profile loop takes them, joined end to end, closed or open), placed in
+/// `frame`, swept along the frame's z by `distance`, without caps.
+#[pyfunction]
+fn sheet_extrude(py: Python<'_>, segments: &Bound<'_, PyList>, frame: &Frame, distance: f64, feature: &str) -> PyResult<Brep> {
+    let r = run(segments)?;
+    Ok(brep(py.detach(|| ::springrep::sheet::extrude(&r, &frame.f, distance, feature)).map_err(err)?))
+}
+
+/// A sheet: the run of segments, placed in `frame`, turned by `angle` radians about the axis through `origin`
+/// along `axis` (in the sketch plane, not crossing the run).
+#[pyfunction]
+fn sheet_revolve(
+    py: Python<'_>,
+    segments: &Bound<'_, PyList>,
+    frame: &Frame,
+    origin: &Bound<'_, PyAny>,
+    axis: &Bound<'_, PyAny>,
+    angle: f64,
+    feature: &str,
+) -> PyResult<Brep> {
+    let r = run(segments)?;
+    let (o, a) = (v3(origin)?, v3(axis)?);
+    Ok(brep(py.detach(|| ::springrep::sheet::revolve(&r, &frame.f, o, a, angle, feature)).map_err(err)?))
+}
+
+/// A sheet of copies of faces of `body` (indices), keeping their surfaces, normals and names; faces that share
+/// an edge in the body share it in the sheet. Face i of the sheet copies faces[i].
+#[pyfunction]
+fn sheet_from_faces(py: Python<'_>, body: &Brep, faces: Vec<usize>) -> PyResult<Brep> {
+    let fs: Vec<FaceId> = faces.into_iter().map(|f| body.face(f)).collect::<PyResult<_>>()?;
+    Ok(brep(py.detach(|| ::springrep::sheet::from_faces(&body.b, &fs)).map_err(err)?))
+}
+
+/// A sheet like sheet_from_faces of faces of several bodies [(body, face)], joining whole edges whose ends meet
+/// within `tolerance`.
+#[pyfunction]
+#[pyo3(signature = (faces, tolerance = None))]
+fn sheet_from_faces_of(py: Python<'_>, faces: Vec<(PyRef<'_, Brep>, usize)>, tolerance: Option<f64>) -> PyResult<Brep> {
+    let ids: Vec<FaceId> = faces.iter().map(|(b, f)| b.face(*f)).collect::<PyResult<_>>()?;
+    let pairs: Vec<(&SBrep, FaceId)> = faces.iter().zip(ids).map(|((b, _), f)| (&b.b, f)).collect();
+    Ok(brep(py.detach(|| ::springrep::sheet::from_faces_of(&pairs, tolerance)).map_err(err)?))
+}
+
+/// The sheet turned over: its front is the side that was its back.
+#[pyfunction]
+fn sheet_flipped(py: Python<'_>, sheet: &Brep) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| ::springrep::sheet::flipped(&sheet.b)).map_err(err)?))
+}
+
+/// The solid the sheet sweeps moving from `back` behind it to `front` in front of it along its normals (each at
+/// least zero); creases closed sharp, or rounded when `rounded`. Walls are "feature.side", rounds "feature.round".
+#[pyfunction]
+#[pyo3(signature = (sheet, front, back, feature, rounded = false))]
+fn thicken(py: Python<'_>, sheet: &Brep, front: f64, back: f64, feature: &str, rounded: bool) -> PyResult<Brep> {
+    let c = if rounded { ::springrep::sheet::Corners::Rounded } else { ::springrep::sheet::Corners::Sharp };
+    Ok(brep(py.detach(|| ::springrep::sheet::thicken(&sheet.b, front, back, c, feature)).map_err(err)?))
+}
+
+/// The sheet moved `distance` along its normals (against them when negative), keeping its front.
+#[pyfunction]
+fn sheet_offset(py: Python<'_>, sheet: &Brep, distance: f64, feature: &str) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| ::springrep::sheet::offset(&sheet.b, distance, feature)).map_err(err)?))
+}
+
 /// The solids of a STEP file, its faces named "feature.<n>".
 #[pyfunction]
 fn read_step(py: Python<'_>, text: &[u8], feature: &str) -> PyResult<Brep> {
@@ -927,6 +1024,13 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(chamfer_angle, m)?,
         wrap_pyfunction!(shell, m)?,
         wrap_pyfunction!(read_step, m)?,
+        wrap_pyfunction!(sheet_extrude, m)?,
+        wrap_pyfunction!(sheet_revolve, m)?,
+        wrap_pyfunction!(sheet_from_faces, m)?,
+        wrap_pyfunction!(sheet_from_faces_of, m)?,
+        wrap_pyfunction!(sheet_flipped, m)?,
+        wrap_pyfunction!(thicken, m)?,
+        wrap_pyfunction!(sheet_offset, m)?,
         wrap_pyfunction!(from_bytes, m)?,
     ] {
         m.add_function(f)?;
