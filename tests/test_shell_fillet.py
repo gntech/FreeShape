@@ -30,14 +30,14 @@ def test_shell_beside_fillet(z, r, wall):
 
 
 def test_a_shell_that_changes_nothing_is_an_error():
-    """Removing two faces next to a round: OpenCascade hands the block back untouched. That must not pass for a
-    shell that worked."""
+    """Removing two faces next to a round: OpenCascade hands the block back untouched, and springrep refuses it.
+    Neither may pass for a shell that worked: it's an error, with the same advice on either backend."""
     block = fs.box(40, 30, 10)
     edge = next(e for e in K.edges(block) if np.allclose(K.edge_info(e)["c"], [20, 0, 10]))
     rounded = K.fillet(block, [edge], 3)
     top = min(K.faces(rounded), key=lambda f: abs(K.face_info(f)["c"][2] - 10))
     left = next(f for f in K.faces(rounded) if "n" in K.face_info(f) and np.allclose(K.face_info(f)["n"], [-1, 0, 0]))
-    with pytest.raises(K.KernelError, match="unchanged"):
+    with pytest.raises(K.KernelError, match="fillets next to the removed faces"):
         K.shell(rounded, [top, left], 1.5)
 
 

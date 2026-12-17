@@ -19,7 +19,7 @@ use ::springrep::math::{Frame as SFrame, Transform as STransform, Vec2, Vec3};
 use ::springrep::mesh::{MeshOptions, display};
 use ::springrep::profile::region::{Geom, Loop as RLoop, Op, Region as SRegion, Seg};
 use ::springrep::profile::{NamedSegment, Profile as SProfile, ProfileLoop, Segment};
-use ::springrep::topo::{Brep as SBrep, EdgeId, FaceId, SolidId, VertexId};
+use ::springrep::topo::{Brep as SBrep, EdgeId, FaceId, FaceName, SolidId, VertexId};
 use ::springrep::distance::{self, Selection};
 use ::springrep::{blend, boolean, check, codec, measure, primitive, step, sweep};
 
@@ -483,6 +483,20 @@ impl Brep {
     /// The names the face carries, "feature.face", from the operations that made it.
     fn face_names(&self, f: usize) -> PyResult<Vec<String>> {
         Ok(self.b.face(self.face(f)?).names.iter().map(|n| n.to_string()).collect())
+    }
+
+    /// This body with `mark` put in front of the feature of every face name that lacks it, and taken off
+    /// every name that has it: a mark that two applications take away again.
+    fn names_marked(&self, mark: &str) -> Brep {
+        let mut b = self.b.clone();
+        b.rename_faces(|n| {
+            let feature = match n.feature.strip_prefix(mark) {
+                Some(rest) => rest.to_string(),
+                None => format!("{mark}{}", n.feature),
+            };
+            [FaceName { feature, face: n.face.clone() }]
+        });
+        brep(b)
     }
 
     /// The faces that carry `name` ("feature.face").

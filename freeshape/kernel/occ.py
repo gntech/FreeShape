@@ -8,9 +8,11 @@ others here to call patch this module itself.
 from __future__ import annotations
 
 import math
+import sys
 
 import numpy as np
 
+from . import recipes as _R
 from . import types as _types
 from .types import (  # noqa: F401  (shared by every backend)
     KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
@@ -2004,15 +2006,8 @@ def edges_on(shape, edge_list, tol=None):
 
 def _has_smooth_neighbours(shape, edge_list):
     """True if any of the edges carries on smoothly into an edge that isn't one of them (round a fillet, say) —
-    so a chamfer that follows tangent chains would bevel more than was picked."""
-    from ..selection_tools import tangent_edges
-    all_e = edges(shape)
-    picked = {i for i, e in enumerate(all_e) if any(e.IsSame(x) for x in edge_list)}
-    for i in picked:
-        if set(tangent_edges(shape, i)) - picked:
-            return True
-    return False
-
+    so a chamfer that follows tangent chains would bevel more than was picked (see recipes)."""
+    return _R.has_smooth_neighbours(sys.modules[__name__], shape, edge_list)
 
 def chamfer(shape, edge_list, dist: float, mode="equal", dist2: float | None = None, angle: float | None = None,
             flip=False, propagate=None):
@@ -2115,165 +2110,10 @@ def point_in_solid(shape, pt):
     return BRepClass3d_SolidClassifier(shape, _pnt(pt), 1e-7).State() == TopAbs_IN
 
 
-def _smooth_continuation(shape, edge_list, end, way):
-    """The edge (not one of edge_list) that carries straight on from `end` the way `way` goes (a tangent
-    continuation: the next piece of a smooth chain), and which way it bends off the line — a unit vector, or None
-    if it runs straight on. None if no edge carries on there."""
-    end = np.asarray(end, float)
-    for e in edges(shape):
-        if any(e.IsSame(x) for x in edge_list):
-            continue
-        pts = discretize_edge(e)
-        if len(pts) < 2:
-            continue
-        pts = np.asarray(pts, float)
-        if float(np.linalg.norm(pts[0] - end)) < 1e-6:
-            seq = pts
-        elif float(np.linalg.norm(pts[-1] - end)) < 1e-6:
-            seq = pts[::-1]
-        else:
-            continue
-        tan = seq[1] - seq[0]
-        if np.linalg.norm(tan) < 1e-12 or float(tan @ way) / np.linalg.norm(tan) < 1 - 1e-3:
-            continue                                     # meets it at an angle: a corner, not a continuation
-        mid = seq[len(seq) // 2] - end
-        dev = mid - way * float(mid @ way)
-        if float(np.linalg.norm(dev)) < 1e-6 * max(1.0, float(np.linalg.norm(mid))):
-            return e, None
-        return e, dev / np.linalg.norm(dev)
-    return None
-
-
 def _chamfer_by_cut(shape, edge_list, dist, mode="equal", dist2=None, angle=None, flip=False, smooth_ends=False):
-    """A chamfer of straight, convex edges between two flat faces, made by cutting a prism along each edge
-    (mode "round": a fillet of radius dist, the prism less a cylinder — for a fillet of just the picked edges).
-    At an end where the edge runs into a rounded corner (faces that aren't flat), the cut carries on through the
-    corner's material; elsewhere it stops at the end. None if the edges aren't all like that or the result is bad."""
-    owner = _edge_faces(shape)
-    lo, hi = bbox(shape)
-    big = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) + 1.0
-    v_faces = {}                                     # faces round each end vertex, by position
-    for f in faces(shape):
-        for e in edges(f):
-            info = edge_info(e)
-            for key in ("p0", "p1"):
-                if key in info:
-                    v_faces.setdefault(tuple(np.round(info[key], 6)), []).append(f)
-    tools = []
-    removed = 0.0
-    for e in edge_list:
-        info = edge_info(e)
-        if "p0" not in info:
-            return None
-        fs = owner.get(e) or []
-        if len(fs) != 2:
-            return None
-        pls = [planar_face_plane(f) for f in fs]
-        if any(pl is None for pl in pls):
-            return None
-        if flip:
-            fs, pls = fs[::-1], pls[::-1]
-        p0, p1 = np.asarray(info["p0"], float), np.asarray(info["p1"], float)
-        L = float(np.linalg.norm(p1 - p0))
-        t = (p1 - p0) / L
-        mid = (p0 + p1) / 2
-        us = []
-        for f, pl in zip(fs, pls):                   # in each face, the way away from the edge
-            u = np.cross(pl.normal, t)
-            u /= np.linalg.norm(u)
-            probe = mid + u * min(1e-3 * big, 0.05)
-            if _dist_point_shape(probe, f) > 1e-5:
-                u = -u
-            us.append(u)
-        u1, u2 = us
-        d1 = float(dist)
-        th = math.acos(max(-1.0, min(1.0, float(u1 @ u2))))      # the angle between the two faces, inside
-        if mode == "round":                          # a fillet of radius dist: it meets each face s from the edge
-            if not (1e-3 < th < math.pi - 1e-3):
-                return None
-            d1 = float(dist) / math.tan(th / 2)
-            d2 = d1
-        elif mode == "two":
-            d2 = float(dist2)
-        elif mode == "angle":                        # from A = d1 along face 1, at `angle` to face 1, to face 2
-            a = math.radians(float(angle))
-            # in the section plane: u1 = (1, 0), u2 = (cos th, sin th); A = (d1, 0); line A + k(-cos a, sin a)
-            M = np.array([[-math.cos(a), -math.cos(th)], [math.sin(a), -math.sin(th)]])
-            k, s_ = np.linalg.solve(M, np.array([-d1, 0.0]))
-            d2 = abs(s_)
-        else:
-            d2 = d1
-        A, B = mid + u1 * d1, mid + u2 * d2
-        if _dist_point_shape(A, fs[0]) > 1e-6 * big or _dist_point_shape(B, fs[1]) > 1e-6 * big:
-            return None                              # wider than the faces it cuts into
-        if not point_in_solid(shape, (mid + A + B) / 3):  # a concave edge: a chamfer there adds material
-            return None
-        out = -(u1 + u2)
-        out /= np.linalg.norm(out)
-        reach = max(d1, d2)
-        sec = [u1 * d1, u2 * d2, u2 * d2 + out * reach, u1 * d1 + out * reach]   # the bevel's section, round the edge
-
-        def prism(a, b):
-            pts = [a + q for q in sec]
-            from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeFace
-            from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-            poly = BRepBuilderAPI_MakePolygon()
-            for q in pts:
-                poly.Add(_pnt(q))
-            poly.Close()
-            face = BRepBuilderAPI_MakeFace(poly.Wire(), True).Face()
-            return BRepPrimAPI_MakePrism(face, _vec(b - a)).Shape()
-
-        ends = []
-        for end, sgn in ((p0, -1.0), (p1, 1.0)):
-            near = v_faces.get(tuple(np.round(end, 6)), [])
-            rounded = any(planar_face_plane(f) is None for f in near)
-            step = 0.01 * reach
-            cont = _smooth_continuation(shape, edge_list, end, t * sgn) if smooth_ends else None
-            if cont is not None:
-                # Tangent propagation off, and the edge carries on smoothly into one that wasn't picked: the round
-                # (or bevel) stops square at this end, as Onshape's does. Where that next edge bends back into
-                # the material, Onshape can't end it there either and fails — so does this.
-                bend = cont[1]
-                if mode == "round" and bend is not None and float(bend @ out) < -1e-3:
-                    raise KernelError("Without Tangent propagation this round can't stop where the edge carries on "
-                                      "smoothly round the bend — tick Tangent propagation, or pick the whole "
-                                      "smooth chain")
-                ends.append(end)
-                continue
-            if rounded:
-                # carry on through the corner's material that touches this end, but no further
-                piece = common(shape, prism(end, end + t * sgn * big))
-                ext = step
-                for sol in solids(piece):
-                    plo, phi = bbox(sol)
-                    ds = [float((np.asarray(c) - end) @ (t * sgn)) for c in (plo, phi)]
-                    if min(ds) < 1e-4 * big:
-                        ext = max(ext, max(ds) + step)
-            else:
-                ext = step if not point_in_solid(shape, end + t * sgn * step) else 0.0
-            ends.append(end + t * sgn * ext)
-        tool = prism(ends[0], ends[1])
-        if mode == "round":
-            # the corner less the ball's path: what a fillet of radius dist takes away
-            r = float(dist)
-            bis = (u1 + u2) / np.linalg.norm(u1 + u2)
-            centre = bis * (r / math.sin(th / 2))
-            span = ends[1] - ends[0]
-            ln = float(np.linalg.norm(span))
-            tool = cut(tool, cylinder(ends[0] + centre - t * ln * 0.01, t, r, ln * 1.02))
-            removed += (r * d1 - 0.5 * r * r * (math.pi - th)) * L
-        else:
-            removed += 0.5 * d1 * d2 * float(np.linalg.norm(np.cross(u1, u2))) * L
-        tools.append(tool)
-    res = cut(shape, compound(tools) if len(tools) > 1 else tools[0])
-    if res is None or res.IsNull() or not is_valid(res) or len(solids(res)) != len(solids(shape)):
-        return None
-    gone = volume(shape) - volume(res)
-    if gone < 0.5 * removed:                       # it must at least bevel the edges themselves
-        return None
-    return res
-
+    """A chamfer (or a round, mode "round") of straight, convex edges between flat faces, cut as a prism along each
+    edge: see recipes.chamfer_by_cut. None if the edges aren't all like that or the result is bad."""
+    return _R.chamfer_by_cut(sys.modules[__name__], shape, edge_list, dist, mode, dist2, angle, flip, smooth_ends)
 
 class _EdgeFaces:
     """The faces each edge of a shape lies on."""
@@ -2368,94 +2208,14 @@ def _natural_faces_rebuilt(shape):
 
 
 def _shell_at_fillet(shape, opening, t):
-    """Cut a cavity made by offsetting the solid and extending its opening."""
-    info = face_info(opening)
-    if "n" not in info or len(solids(shape)) != 1:
-        return None
-    n, c = np.array(info["n"]), np.array(info["c"])
-    rounds = []
-    for edge in edges(opening):
-        neighbours = [f for f in faces_at_edge(shape, edge) if not f.IsSame(opening)]
-        if len(neighbours) != 1:
-            return None
-        face = neighbours[0]
-        side = face_info(face)
-        if "n" in side and abs(n @ side["n"]) < 1e-7:
-            continue
-        # A convex round tangent to the opening has its axis one radius below it.
-        if ("r" not in side or abs(n @ side["axis"]) > 1e-7
-                or abs(n @ (c - side["axis_p"]) - side["r"]) > 1e-6):
-            return None
-        rounds.append(face)
-    if not rounds:
-        return None
-
-    def extend(body, depth):
-        caps = []
-        for face in faces(body):
-            fi = face_info(face)
-            if "n" in fi and n @ fi["n"] > 1 - 1e-9 and abs(n @ (c - fi["c"]) - depth) < 1e-6:
-                caps.append(face)
-        if len(caps) != 1 or len(solids(body)) != 1:
-            raise KernelError("Could not identify the opening")
-        grown = move_face(body, caps[0], t)
-        if not math.isclose(volume(grown) - volume(body), t * face_info(caps[0])["area"], rel_tol=1e-7):
-            raise KernelError("Could not extend the opening")
-        return grown
-
-    # A round no larger than the wall disappears on the inside only. If all
-    # disappear, extend first so a deep wall doesn't collapse the closed offset.
-    small = [f for f in rounds if face_info(f)["r"] <= t]
-    body = delete_faces(shape, small) if small else shape
-    if len(small) == len(rounds):
-        cavity = offset_solid(extend(body, 0), -t)
-    else:
-        cavity = extend(offset_solid(body, -t), t)
-    if len(solids(cavity)) != 1 or not is_valid(cavity):
-        return None
-    tray = cut(shape, cavity, check=True)
-    if len(solids(tray)) == 1 and math.isclose(volume(shape) - volume(tray), volume(cavity), rel_tol=1e-7):
-        return tray
-    return None
+    """Cut a cavity made by offsetting the solid and extending its opening: see recipes.shell_at_fillet."""
+    return _R.shell_at_fillet(sys.modules[__name__], shape, opening, t)
 
 
 def _shell_sharp_inside(shape, opening, t):
-    """An inward shell through one opening where the part has rounds no bigger than the wall (#150 case 11: R2
-    corners, a 2.15 wall): their inside can't be offset (it would need a negative radius), so OpenCascade gives up.
-    As Onshape: the inside gets sharp corners there. The cavity is the part with those rounds taken off, offset
-    inwards, and run out through the opening; it's cut from the part, and checked. None if that doesn't apply."""
-    info = face_info(opening)
-    if "n" not in info or len(solids(shape)) != 1:
-        return None
-    n, c = np.array(info["n"], float), np.array(info["c"], float)
-    small = [f for f in faces(shape) if "r" in face_info(f) and not f.IsSame(opening)
-             and face_info(f)["r"] <= t + 1e-9 and face_info(f).get("type") in (1, 2, 3, 4)]
-    if not small:
-        return None
-    try:
-        body = delete_faces(shape, small)
-    except KernelError:
-        return None
-    if body is None or len(solids(body)) != 1:
-        return None
-    try:
-        inner = offset_solid(body, -t)
-    except KernelError:
-        return None
-    if inner is None or len(solids(inner)) != 1:
-        return None
-    caps = [f for f in faces(inner) if "n" in face_info(f) and n @ face_info(f)["n"] > 1 - 1e-9
-            and abs(n @ (c - face_info(f)["c"]) - t) < 1e-6]
-    if len(caps) != 1:
-        return None
-    try:
-        cavity = move_face(inner, caps[0], t + 1e-3 * max(1.0, t))    # (out through the opening)
-        tray = cut(shape, cavity, check=True)
-    except KernelError:
-        return None
-    if len(solids(tray)) != 1 or not is_valid(tray) or not volume(tray) < volume(shape):
-        return None
-    return tray
+    """An inward shell through one opening where the part has rounds no bigger than the wall: see
+    recipes.shell_sharp_inside. None if that doesn't apply."""
+    return _R.shell_sharp_inside(sys.modules[__name__], shape, opening, t)
 
 
 def shell(shape, remove_faces, thickness: float, outward=False):

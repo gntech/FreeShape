@@ -31,6 +31,7 @@ from .types import (  # noqa: F401  (shared by every backend)
     MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
 from .common import THREAD_H, angle_about, any_perpendicular, thread_depth, view_axes  # noqa: F401
 from .common import _HLR_CACHE, _drop_covered, hlr_cached, hlr_key, hlr_store  # noqa: F401
+from . import recipes as _R
 from . import nurbs2d as _N
 
 EDGE_ANGLE = 0.1
@@ -1065,13 +1066,28 @@ def _edge_indices(shape, edge_list):
 
 
 @_k
+def _me():
+    import sys
+    return sys.modules[__name__]
+
+
 def fillet(shape, edge_list, radius, radius2=None, propagate=True):
     """Round the edges (and the smooth chains they belong to). radius2: a variable fillet whose radius changes
-    evenly from `radius` at the start of each picked edge's chain to radius2 at the other end."""
+    evenly from `radius` at the start of each picked edge's chain to radius2 at the other end. propagate False
+    (Tangent propagation off): round just the picked edges even where they carry on smoothly into others."""
     if not edge_list:
         raise KernelError("Select edges to fillet")
     if radius <= 0 or (radius2 is not None and radius2 <= 0):
         raise KernelError("Radius must be positive")
+    if propagate is False and _R.has_smooth_neighbours(_me(), shape, edge_list):
+        # springrep's fillet follows the smooth chain: cut the round along the picked edges instead
+        if radius2 is not None:
+            raise KernelError("A variable radius needs Tangent propagation — tick it, or use one radius")
+        out = _R.chamfer_by_cut(_me(), shape, edge_list, radius, "round", smooth_ends=True)
+        if out is None:
+            raise KernelError("Without Tangent propagation only straight edges between flat faces can be rounded "
+                              "on their own here — tick Tangent propagation to round the whole smooth chain")
+        return out
     body, es = _edge_indices(shape, edge_list)
     feat = _feature("fillet")
     if radius2 is None:
@@ -1118,30 +1134,74 @@ def _blend_or_largest(make, size):
 @_k
 def chamfer(shape, edge_list, dist, mode="equal", dist2=None, angle=None, flip=False, propagate=None):
     """Bevel the edges: 'equal' (dist on both faces), 'two' (dist on one face, dist2 on the other) or 'angle'
-    (dist on one face, at `angle` degrees to it); flip swaps which face is measured from."""
+    (dist on one face, at `angle` degrees to it); flip swaps which face is measured from.
+    propagate (Tangent propagation): True — the bevel follows each edge's smooth chain, or it's an error; False —
+    just the picked edges, at any size; None (chamfers from before the option) — the chain if that works, else
+    just the picked edges."""
     if not edge_list:
         raise KernelError("Select edges to chamfer")
     if dist <= 0 or (mode == "two" and (dist2 or 0) <= 0):
         raise KernelError("Distance must be positive")
     if mode == "angle" and not (0 < float(angle or 0) < 90):
         raise KernelError("Angle must be between 0° and 90°")
+    me = _me()
+    if propagate is False and _R.has_smooth_neighbours(me, shape, edge_list):
+        # just these edges, though they carry on smoothly into others: springrep's chamfer follows the chain, so
+        # cut the bevel along the picked edges instead
+        out = _R.chamfer_by_cut(me, shape, edge_list, dist, mode, dist2, angle, flip, smooth_ends=True)
+        if out is None:
+            raise KernelError("Without Tangent propagation only straight edges between flat faces can be chamfered "
+                              "on their own here — tick Tangent propagation to bevel the whole smooth chain")
+        return out
     body, es = _edge_indices(shape, edge_list)
     feat = _feature("chamfer")
-    if mode == "equal":
-        return Body(sr.chamfer_edges(body.b, es, float(dist), feat))
-    # one edge at a time, measured from a face; the edges still to do found again by where their middles were
-    mids = [edge_midpoint(Sub(body, "edge", e)) for e in es]
-    b = body.b
-    for m in mids:
-        here = Body(b)
-        e = min(edges(here), key=lambda x: float(np.linalg.norm(edge_midpoint(x) - m)))
-        fs = b.edge_faces(e.i)
-        first = fs[1] if flip and len(fs) > 1 else fs[0]
-        if mode == "two":
-            b = sr.chamfer_two(b, e.i, first, float(dist), float(dist2), feat)
-        else:
-            b = sr.chamfer_angle(b, e.i, first, float(dist), math.radians(float(angle)), feat)
-    return Body(b)
+
+    def make(scale):
+        d = float(dist) * scale
+        if mode == "equal":
+            return Body(sr.chamfer_edges(body.b, es, d, feat))
+        # one edge at a time, measured from a face; the edges still to do found again by where their middles were
+        mids = [edge_midpoint(Sub(body, "edge", e)) for e in es]
+        b = body.b
+        for m in mids:
+            here = Body(b)
+            e = min(edges(here), key=lambda x: float(np.linalg.norm(edge_midpoint(x) - m)))
+            fs = b.edge_faces(e.i)
+            first = fs[1] if flip and len(fs) > 1 else fs[0]
+            if mode == "two":
+                b = sr.chamfer_two(b, e.i, first, d, float(dist2) * scale, feat)
+            else:
+                b = sr.chamfer_angle(b, e.i, first, d, math.radians(float(angle)), feat)
+        return Body(b)
+    try:
+        return make(1.0)
+    except sr.SpringrepError as first:
+        failed = first
+    if propagate is None or not _R.has_smooth_neighbours(me, shape, edge_list):
+        # a straight edge between flat faces that runs into a rounded corner: the bevel cut as a prism, carried
+        # on through the corner (with Tangent propagation on and a chain beyond the picked edges, that would bevel
+        # less than asked for: an error instead)
+        try:
+            out = _R.chamfer_by_cut(me, shape, edge_list, dist, mode, dist2, angle, flip)
+        except (KernelError, sr.SpringrepError):
+            out = None
+        if out is not None:
+            return out
+    lo, hi = 0.0, 1.0
+    for _ in range(8):
+        mid = (lo + hi) / 2
+        try:
+            make(mid)
+            lo = mid
+        except sr.SpringrepError:
+            hi = mid
+    if lo <= 1e-6:
+        raise KernelError(str(failed)) from failed
+    chain = propagate is True and _R.has_smooth_neighbours(me, shape, edge_list)
+    raise KernelError(f"Chamfer too large for these edges (the cuts would overlap or not fit) — the largest "
+                      f"that works here is about {_nice_down(lo * float(dist)):g} mm"
+                      + (". It carries on along the smooth chain from them (Tangent propagation): untick that "
+                         "to bevel just the picked edges" if chain else "")) from failed
 
 
 # ---------------------------------------------------------------------------------------------------- topology
@@ -1356,6 +1416,23 @@ def _outward_normal(body: Body, f: int, s: dict):
     return -n if body.b.face_reversed(f) else n
 
 
+# A mirror puts this in front of the feature of each of its faces' names (and a second mirror takes it off), so a
+# face that was mirrored an odd number of times is known as one. face_names() leaves it out.
+_MIRRORED = "~"
+
+
+def _mirrored_face(body: Body, f: int) -> bool:
+    return any(n.startswith(_MIRRORED) for n in body.b.face_names(f))
+
+
+def _as_before_150(body: Body, f: int, s: dict):
+    """A flat face's normal as OpenCascade's plane axis gives it: out of the solid, but into it on a face that was
+    mirrored. face_info()["n"] and planar_face_plane() give that, for the picks saved before #150 (see
+    features.ref_outward); outward_normal() and outward=True give the way the face really looks."""
+    n = _outward_normal(body, f, s)
+    return -n if _mirrored_face(body, f) else n
+
+
 def face_info(face) -> dict:
     if isinstance(face, SketchFace):
         a, c = area_centroid(face)
@@ -1368,7 +1445,7 @@ def face_info(face) -> dict:
     info = {"kind": "face", "area": float(b.face_area(face.i)), "c": list(map(float, b.face_centroid(face.i))),
             "type": SURFACE_CODE[_SURFACE_TYPE.get(s["kind"], "other")]}
     if s["kind"] == "plane":
-        info["n"] = _outward_normal(face.body, face.i, s).tolist()
+        info["n"] = _as_before_150(face.body, face.i, s).tolist()
     elif s["kind"] == "cylinder":
         info["r"] = s["radius"]
         info["axis"] = list(s["z"])
@@ -1382,9 +1459,17 @@ def planar_face_plane(face, outward=False):
     s = face.body.b.face_surface(face.i)
     if s["kind"] != "plane":
         return None
-    n = _outward_normal(face.body, face.i, s) if outward else np.asarray(s["z"], float)
+    n = _outward_normal(face.body, face.i, s) if outward else _as_before_150(face.body, face.i, s)
+    # the frame sits on the face's centroid, its x-axis along the world's where it can be (as on OpenCascade)
     x = np.asarray(s["x"], float)
-    return Plane(np.asarray(s["origin"], float), x, n)
+    for cand in (np.array([1.0, 0, 0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0])):
+        proj = cand - (cand @ n) * n
+        if np.linalg.norm(proj) > 0.3:
+            x = proj / np.linalg.norm(proj)
+            break
+    c = np.asarray(face.body.b.face_centroid(face.i), float)
+    o = np.asarray(s["origin"], float)
+    return Plane(c - ((c - o) @ n) * n, x, n)
 
 
 _CURVE_TYPE = {"line": "line", "circle": "circle", "ellipse": "ellipse", "bspline": "bspline", "nurbs": "bspline",
@@ -1665,13 +1750,14 @@ def import_step(path):
 # ---------------------------------------------------------------------------------------------------- beyond the core
 def face_names(face) -> list[str]:
     """The names springrep gives a face: "feature.face" for the operation that made it and any it came through."""
-    return face.body.b.face_names(face.i)
+    return [n[len(_MIRRORED):] if n.startswith(_MIRRORED) else n for n in face.body.b.face_names(face.i)]
 
 
 def faces_named(shape, name: str) -> list:
     """The faces of a solid that carry `name`."""
     body = _body(shape)
-    return [Sub(body, "face", i) for i in body.b.faces_named(name)]
+    found = set(body.b.faces_named(name)) | set(body.b.faces_named(_MIRRORED + name))
+    return [Sub(body, "face", i) for i in sorted(found)]
 
 
 @_k
@@ -1831,6 +1917,56 @@ def smooth_edges(shape, edge_list) -> list:
 
 
 
+def edge_context(shape, edge) -> dict:
+    """{"convex": True (outside corner) | False (inside corner) | None (smooth, open or unknown),
+        "adj": [outward normal of each face meeting at the edge, at its middle]}."""
+    if not (isinstance(edge, Sub) and edge.kind == "edge"):
+        return {"convex": None, "adj": []}
+    body = edge.body
+    b = body.b
+    fs = list(dict.fromkeys(b.edge_faces(edge.i)))
+    (pt,), (tan,) = _edge_at(edge, [0.5])
+    if np.linalg.norm(tan) < 1e-12:
+        return {"convex": None, "adj": []}
+    tan = tan / np.linalg.norm(tan)
+    normals = [np.asarray(b.face_normal_near(f, tuple(map(float, pt))), float) for f in fs]
+    out = {"convex": None, "adj": [n.tolist() for n in normals]}
+    if len(fs) != 2:
+        return out
+    step = min(max(edge_length(edge) * 1e-3, 1e-4), 0.05)
+    u = np.cross(normals[1], tan)
+    if np.linalg.norm(u) < 1e-9:
+        return out
+    u = u / np.linalg.norm(u)
+    u2 = None
+    for sign in (1.0, -1.0):                    # the way from the edge into the second face
+        if classify(Sub(body, "face", fs[1]), pt + sign * step * u, step * 0.1) == "in":
+            u2 = sign * u
+            break
+    if u2 is None:
+        return out
+    k = float(normals[0] @ u2)               # face 2 runs away below face 1 (convex) or rises above it (concave)
+    if abs(k) > 0.02:                        # (about 1°; flatter than that is a smooth join, not a corner)
+        out["convex"] = k < 0
+    return out
+
+
+def face_context(shape, face) -> dict:
+    """{"outline": "convex" | "concave" | "mixed" | None}: what the edges round the face's outside make with the
+    faces next to it — a box's top is convex all round, a pocket's floor concave all round."""
+    if not (isinstance(face, Sub) and face.kind == "face"):
+        return {"outline": None}
+    loops = face.body.b.face_loops(face.i)
+    kinds = set()
+    for e, _rev in (loops[0] if loops else []):
+        c = edge_context(shape, Sub(face.body, "edge", e))["convex"]
+        if c is not None:
+            kinds.add(c)
+    if not kinds:
+        return {"outline": None}
+    return {"outline": "mixed" if len(kinds) == 2 else ("convex" if True in kinds else "concave")}
+
+
 # ---------------------------------------------------------------------------------------------------- more of the app's
 def equal(a, b) -> bool:
     """same(a, b) with the same orientation: springrep's handles carry none of their own, so the same."""
@@ -1985,8 +2121,22 @@ def outward_normal(face):
 
 @_k
 def ray_hits(shape, origin, direction):
-    """Distances along a ray (origin, direction) at which it crosses the shape's faces, nearest first."""
-    return [t for t, _f in _body(shape).b.ray_hits(tuple(map(float, origin)), tuple(map(float, direction)))]
+    """Distances along a ray (origin, direction) at which it crosses the shape's faces, nearest first: a solid's,
+    one face's, a flat region's or an extended face's."""
+    o, d = np.asarray(origin, float), np.asarray(direction, float)
+    if isinstance(shape, SketchFace):
+        n = np.asarray(shape.plane.normal, float)
+        dn = float(d @ n)
+        if abs(dn) < 1e-12:
+            return []
+        t = float((np.asarray(shape.plane.origin, float) - o) @ n) / dn
+        q = shape.plane.to_local(o + t * d)
+        return [t * float(np.linalg.norm(d))] if shape.region.contains((float(q[0]), float(q[1]))) else []
+    if isinstance(shape, Extended):
+        return ray_hits(shape.body, o, d)
+    if isinstance(shape, Sub) and shape.kind == "face":
+        return [t for t, f in shape.body.b.ray_hits(tuple(o), tuple(d)) if f == shape.i]
+    return [t for t, _f in _body(shape).b.ray_hits(tuple(o), tuple(d))]
 
 
 @_k
@@ -2004,7 +2154,23 @@ def shell(shape, remove_faces, thickness, outward=False):
         if not (isinstance(f, Sub) and f.kind == "face" and f.body is body):
             raise KernelError("springrep backend: the faces must be faces of this solid")
         open_.append(f.i)
-    return Body(sr.shell(body.b, open_, float(thickness), _feature("shell"), outward))
+    try:
+        return Body(sr.shell(body.b, open_, float(thickness), _feature("shell"), outward))
+    except sr.SpringrepError as exc:
+        failed = exc
+    out = None
+    if not outward and len(remove_faces) == 1:
+        # rounds next to the opening, or no bigger than the wall (their inside would need a negative radius):
+        # the cavity made another way, its corners sharp there (as OpenCascade's backend does it)
+        for recipe in (_R.shell_at_fillet, _R.shell_sharp_inside):
+            try:
+                out = recipe(_me(), shape, remove_faces[0], float(thickness))
+            except (KernelError, sr.SpringrepError):
+                out = None
+            if out is not None:
+                return out
+    raise KernelError("Shell failed — try a smaller thickness, or shelling before any fillets next to the removed "
+                      f"faces ({failed})") from failed
 
 
 # transform handles: 4x4 numpy matrices (p ↦ M·p)
@@ -2751,7 +2917,7 @@ def min_distance(a, b):
                 if best is None or d < best[0]:
                     best = (d, q, on_b)
             return best
-        if sa is not None:
+        if sa is not None or isinstance(b, Point):
             r = min_distance(b, a)
             return None if r is None else (r[0], r[2], r[1])
         return None
@@ -2999,7 +3165,10 @@ def _affine(shape, M, t):
     """The shape mapped by x -> M x + t: solids, points and what's made of them."""
     M, t = np.asarray(M, float), np.asarray(t, float)
     if isinstance(shape, Body):
-        return Body(shape.b.affine(M.tolist(), tuple(map(float, t))))
+        b = shape.b.affine(M.tolist(), tuple(map(float, t)))
+        if np.linalg.det(M) < 0:                 # a mirror: its faces are marked as such (see _mirrored_face)
+            b = b.names_marked(_MIRRORED)
+        return Body(b)
     if isinstance(shape, Point):
         return Point(M @ np.asarray(shape.p, float) + t)
     if isinstance(shape, Helix):
@@ -3615,6 +3784,38 @@ def plane_square(plane: Plane, half):
     return plane_face(plane, plane.origin, half)
 
 
+def extend_edge(edge, big):
+    """A straight edge as a line `big` long each way, an arc as its whole circle; any other edge as it is."""
+    if not (isinstance(edge, Sub) and edge.kind == "edge"):
+        return edge
+    c = edge.body.b.edge_curve(edge.i)
+    if c["kind"] == "line":
+        (p, q) = _edge_at(edge, [0.0, 1.0])[0]
+        d = (q - p) / max(float(np.linalg.norm(q - p)), 1e-300)
+        return segment_edge(p - big * d, p + big * d)
+    if c["kind"] == "circle":
+        pl = Plane(np.asarray(c["origin"], float), np.asarray(c["x"], float), np.asarray(c["z"], float))
+        return make_sketch_edges(pl, [{"type": "circle", "c": (0.0, 0.0), "r": float(c["radius"]), "id": "circle"}])[0]
+    return edge
+
+
+def extend_face(face, big):
+    """A face grown to its whole surface: a plane `big` each way, a cylinder `big` along its axis each way, a
+    sphere whole; any other face as it is."""
+    if not (isinstance(face, Sub) and face.kind == "face"):
+        return face
+    s = face.body.b.face_surface(face.i)
+    o, z = np.asarray(s.get("origin", (0, 0, 0)), float), np.asarray(s.get("z", (0, 0, 1)), float)
+    if s["kind"] == "plane":
+        return plane_square(planar_face_plane(face), big)
+    if s["kind"] == "cylinder":
+        cyl = cylinder(o - big * z, z, float(s["radius"]), 2 * big)
+        return next(f for f in faces(cyl) if face_info(f)["type"] == SURFACE_CODE["cylinder"])
+    if s["kind"] == "sphere":
+        return faces(sphere(float(s["radius"]), o))[0]
+    return face
+
+
 def termination_plane(pl: Plane, offset=0.0, start_point=None, size=1e4):
     n = np.asarray(pl.normal, float)
     o = np.asarray(pl.origin, float)
@@ -3692,7 +3893,7 @@ def unplaced_key(shape) -> int:
     """shape_key() ignoring where the shape is placed: a moved copy of a face keeps the original's key. springrep
     keeps a face's name through moves and the features after it, so a named face's key is its name."""
     if isinstance(shape, Sub) and shape.kind == "face":
-        names = shape.body.b.face_names(shape.i)
+        names = face_names(shape)
         if names:
             return hash(("springrep face", tuple(names)))
     return shape_key(shape)
