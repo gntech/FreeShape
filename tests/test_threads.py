@@ -85,7 +85,8 @@ def test_hole_and_thread_features():
     h2 = doc.make_feature("hole"); h2["params"].update(sketch=hs2, standard="custom", diameter=5.0, end="through")
     doc.add_feature(h2)
     shape = doc.state.parts[pid].shape
-    hole = next(f for f in K.faces(shape) if abs(K.face_info(f).get("r", 0) - 2.5) < 1e-6)
+    hole = next(f for f in K.faces(shape) if abs(K.face_info(f).get("r", 0) - 2.5) < 1e-6
+                and abs(K.face_info(f)["c"][0] - 22) < 1e-6)          # the plain hole (the M5's crests are Ø5 too)
     assert F.thread_spec(doc.state, {"size": "auto"}, hole)["size"] == "M6"
     th = doc.make_feature("thread"); th["params"]["faces"] = [F.make_ref(pid, hole, "face", shape)]
     doc.add_feature(th)

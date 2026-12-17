@@ -30,6 +30,7 @@ from .types import (  # noqa: F401  (shared by every backend)
     KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
     MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
 from .common import THREAD_H, angle_about, any_perpendicular, thread_depth, view_axes  # noqa: F401
+from .common import _HLR_CACHE, _drop_covered, hlr_cached, hlr_key, hlr_store  # noqa: F401
 
 EDGE_ANGLE = 0.1
 _names = itertools.count(1)
@@ -121,6 +122,16 @@ class Group:
 
     def __init__(self, items):
         self.items = list(items)
+
+
+class Extended:
+    """A curved face's whole surface, made big enough to cut right through a part: held as the solid it bounds
+    (a long cylinder, a cone, a sphere). Its faces are the curved ones; cutting with it keeps what is inside the
+    solid and what is outside."""
+    __slots__ = ("body",)
+
+    def __init__(self, body: Body):
+        self.body = body
 
 
 def _body(shape, what="a solid") -> Body:
@@ -786,6 +797,8 @@ def _face_edges(body: Body, f: int) -> list[int]:
 
 
 def faces(shape):
+    if isinstance(shape, Extended):
+        return [f for f in faces(shape.body) if shape.body.b.face_surface(f.i)["kind"] != "plane"]
     if isinstance(shape, Group):
         return [f for x in shape.items for f in faces(x)]
     if isinstance(shape, Body):
@@ -2866,6 +2879,12 @@ def _cutter(tool, away_from, around):
     hs = _half_space(tool, away_from, around)
     if hs is not None:
         return hs
+    if isinstance(tool, Extended):                  # the far side of a curved surface: in or out of its solid
+        if not point_in_solid(tool.body, away_from):
+            return tool.body
+        lo, hi = bbox(compound([around, tool.body]))
+        pad = float(np.linalg.norm(hi - lo)) + 1.0
+        return cut(box_between(lo - pad, hi + pad), tool.body)
     if isinstance(tool, Group):
         parts = [_cutter(x, away_from, around) for x in tool.items]
         return fuse_all(parts)
@@ -3621,3 +3640,807 @@ def thin_outlines(wire, thickness, side="mid", normal=None, thickness2=None):
         [("line", tuple(b0), tuple(a0), "start")]
     band = [x for x in band if x[0] != "line" or np.linalg.norm(np.subtract(x[2], x[1])) > 1e-9]
     return _loop_wire(band, pl), None
+
+
+# ---------------------------------------------------------------------------------------------------- phase 2
+def edge_closest(edge, pt):
+    """(point on the edge nearest `pt`, unit tangent of the edge there)."""
+    p = np.asarray(pt, float)
+    ts = np.linspace(0.0, 1.0, 257)
+    pts, _d = _edge_at(edge, ts)
+    i = int(np.argmin(np.linalg.norm(np.asarray(pts) - p, axis=1)))
+    lo, hi = ts[max(i - 1, 0)], ts[min(i + 1, len(ts) - 1)]
+    for _ in range(60):                                 # golden-section search between the neighbours
+        a, b = lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618
+        (pa,), _ = _edge_at(edge, [a])
+        (pb,), _ = _edge_at(edge, [b])
+        if np.linalg.norm(pa - p) < np.linalg.norm(pb - p):
+            hi = b
+        else:
+            lo = a
+    t = (lo + hi) / 2
+    (on,), (d,) = _edge_at(edge, [t])
+    d = np.asarray(d, float)
+    if np.linalg.norm(d) < 1e-12:
+        raise KernelError("The edge has no direction at that point")
+    return np.asarray(on, float), d / np.linalg.norm(d)
+
+
+def topology_indices(shape):
+    """How a shape's faces, edges and vertices connect, by index into faces(shape), edges(shape) and the vertex
+    list returned: (vertices, face_wires, edge_verts)."""
+    body = _body(shape)
+    b = body.b
+    epos = {e: k for k, e in enumerate(b.edge_ids())}
+    vids = list(b.vertex_ids())
+    vpos = {v: k for k, v in enumerate(vids)}
+    face_wires = []
+    for f in b.face_ids():
+        ws = []
+        for loop in b.face_loops(f):
+            ids = []
+            for e, _rev in loop:
+                k = epos.get(e)
+                if k is not None and k not in ids:
+                    ids.append(k)
+            ws.append(ids)
+        face_wires.append(ws)
+    edge_verts = []
+    for e in b.edge_ids():
+        vs = []
+        for v in b.edge_vertices(e):
+            k = vpos.get(v)
+            if k is not None and k not in vs:
+                vs.append(k)
+        edge_verts.append(vs)
+    return [Sub(body, "vertex", v) for v in vids], face_wires, edge_verts
+
+
+def edge_classes(shape, ang_tol: float = 1e-3) -> list:
+    """For each edge (in edges() order): 'sharp', 'tangent' (the faces either side meet smoothly) or 'boundary'
+    (an open edge with a face on one side only). Edges on no face are 'sharp'."""
+    if isinstance(shape, Sub) and shape.kind == "face":       # a face on its own: edges it meets twice are seams
+        uses = [e for loop in shape.body.b.face_loops(shape.i) for e, _r in loop]
+        return ["sharp" if uses.count(e.i) > 1 else "boundary" for e in edges(shape)]
+    if not isinstance(shape, Body):
+        return ["sharp"] * len(edges(shape))
+    b = shape.b
+    out = []
+    for e in b.edge_ids():
+        fs = b.edge_faces(e)
+        if len(fs) == 1:
+            out.append("boundary")
+        elif len(fs) == 2 and fs[0] != fs[1]:
+            p = edge_midpoint(Sub(shape, "edge", e))
+            n0, n1 = (np.asarray(b.face_normal_near(f, tuple(p)), float) for f in fs)
+            out.append("tangent" if float(np.arccos(np.clip(n0 @ n1, -1.0, 1.0))) < ang_tol else "sharp")
+        else:
+            out.append("sharp")                         # a seam, or an edge on no face
+    return out
+
+
+def export_step_named(items, path, assembly_name="Assembly"):
+    """STEP export of an assembly's instances: items [(local shape, 4x4 transform, name, colour)]. springrep's
+    STEP writer has no assembly structure, names or colours, so the placed parts are written as one part."""
+    export_step([located(s, M) for s, M, _n, _c in items], path)
+
+
+def import_step_with_colors(path, progress=None):
+    """The parts of a STEP file as [(shape, name, colour, face colours)]: springrep reads no names or colours."""
+    return [(s, None, None, {}) for s in import_step(path)]
+
+
+def offset_face(face, d):
+    """A flat face with its outline (holes too) moved outwards by d (inwards if d < 0), corners rounded. None if
+    the offset fails; the face as it was if the offset outline won't make a face."""
+    try:
+        pieces = faces_from_wires(offset_outline(face, d, "arc"))
+    except (KernelError, sr.SpringrepError):
+        return None
+    if not pieces:
+        return None
+    pieces.sort(key=lambda f: -abs(area_centroid(f)[0]))
+    out = pieces[0]
+    try:
+        for hole in pieces[1:]:
+            out = cut(out, hole)
+    except (KernelError, sr.SpringrepError):
+        return face
+    return out
+
+
+def tangent_at_vertex(edge, vertex) -> np.ndarray:
+    """The edge's derivative where it ends at `vertex` (along the edge's own direction)."""
+    q = vertex_point(vertex)
+    pts, ds = _edge_at(edge, [0.0, 1.0])
+    k = 0 if np.linalg.norm(np.asarray(pts[0]) - q) <= np.linalg.norm(np.asarray(pts[1]) - q) else 1
+    return np.asarray(ds[k], float)
+
+
+# ---------------------------------------------------------------------------------------------------- sections
+def _slice_body(shape):
+    """The springrep arena to slice for a shape: a solid's own, or a sheet of just the faces given."""
+    if isinstance(shape, Body):
+        return shape.b
+    if isinstance(shape, Sub) and shape.kind == "face":
+        return sr.sheet_from_faces(shape.body.b, [shape.i])
+    if isinstance(shape, Group):
+        bs = [_slice_body(x) for x in shape.items]
+        bs = [b for b in bs if b is not None]
+        if not bs:
+            return None
+        out = bs[0]
+        for b in bs[1:]:
+            out = out.joined(b)
+        return out
+    return None
+
+
+def _uv_piece(pl: Plane, d, pts, name):
+    """One piece of a slice as region segments in the plane's (u, v): a line, an arc, or (any other curve) the
+    straight pieces of its polyline."""
+    uv = np.array([pl.to_local(q) for q in pts], float)
+    if len(uv) < 2:
+        return []
+    if d["kind"] == "line":
+        a, b = tuple(uv[0]), tuple(uv[-1])
+        return [("line", a, b, name)] if math.dist(a, b) > 1e-9 else []
+    if d["kind"] == "circle" and abs(abs(np.asarray(d["z"], float) @ pl.normal) - 1) < 1e-9 and len(uv) >= 3:
+        c = np.array(pl.to_local(d["origin"]), float)
+        r = float(d["radius"])
+        a0 = math.atan2(*(uv[0] - c)[::-1])
+        q = uv[max(1, len(uv) // 4)] - c                    # a point a little way on says which way it turns
+        r0 = uv[0] - c
+        turn = 1.0 if float(r0[0] * q[1] - r0[1] * q[0]) > 0 else -1.0
+        a1 = math.atan2(*(uv[-1] - c)[::-1])
+        sweep = (a1 - a0) % math.tau if turn > 0 else -((a0 - a1) % math.tau)
+        if abs(sweep) < 1e-9:
+            sweep = turn * math.tau                         # a whole circle
+        return [("arc", tuple(c), r, a0, sweep, name)]
+    return [("line", tuple(a), tuple(b), name) for a, b in zip(uv[:-1], uv[1:]) if math.dist(a, b) > 1e-9]
+
+
+def _plane_slice_edges(shape, origin, normal, plane: Plane | None = None):
+    """Where the plane cuts the shape, as edges lying in that plane."""
+    b = _slice_body(shape)
+    if b is None:
+        return []
+    n = np.asarray(normal, float) / np.linalg.norm(normal)
+    pl = plane or Plane(np.asarray(origin, float), any_perpendicular(n), n)
+    loops = []
+    for _closed, pieces in b.slice(tuple(map(float, pl.origin)), tuple(map(float, n))):
+        loop = [s for k, (d, pts) in enumerate(pieces) for s in _uv_piece(pl, d, pts, f"section{len(loops)}_{k}")]
+        if loop:
+            loops.append(loop)
+    holder = _Loops(pl, loops)
+    return [SketchEdge(holder, i, k) for i, loop in enumerate(loops) for k in range(len(loop))]
+
+
+def plane_section(shape, plane: "Plane") -> list:
+    """The edges where `shape` (a face, a part …) crosses the plane."""
+    try:
+        return _plane_slice_edges(shape, plane.origin, plane.normal, plane)
+    except (KernelError, sr.SpringrepError):
+        return []
+
+
+def section_with_plane(shape, p, n):
+    """Where the shape crosses the plane through p with normal n, as a shape of edges; None if that fails."""
+    try:
+        return Group(_plane_slice_edges(shape, p, n))
+    except (KernelError, sr.SpringrepError):
+        return None
+
+
+@_k
+def section_cut(shape, p0, n):
+    """The model with everything in front of the cutting plane removed (the side `n` points to), for a section
+    view. Each solid is cut on its own, so a multi-part model stays separate parts."""
+    keep = []
+    for sol in solids(shape) or [shape]:
+        _front, back = sr.split(_body(sol).b, tuple(map(float, p0)), tuple(map(float, n)))
+        if back.solid_ids():
+            keep.append(Body(back))
+    return compound(keep)
+
+
+# ---------------------------------------------------------------------------------------------------- drawings
+def _hlr_curves_2d(polys, right, upv, circles, tol):
+    """2D curves of hidden-line polylines: lines where they are straight, the model's own circles where they run
+    round one seen square on (exact centre and radius), else polylines."""
+    out = []
+    for poly in polys:
+        P = np.asarray(poly, float)
+        if len(P) < 2:
+            continue
+        xy = np.column_stack([P @ right, P @ upv])
+        ctr = xy.mean(axis=0)
+        if len(xy) == 2 or float(np.ptp(xy, axis=0).max()) < 1e-12:
+            off = 0.0
+            d = xy[-1] - xy[0]
+            d = d / (np.linalg.norm(d) or 1.0)
+        else:
+            _u, _s, vt = np.linalg.svd(xy - ctr)
+            d = vt[0]
+            off = float(np.max(np.abs((xy - ctr) @ np.array([-d[1], d[0]]))))
+        if off < tol:
+            t = (xy - ctr) @ d
+            a, b = ctr + d * t.min(), ctr + d * t.max()
+            if np.linalg.norm(b - a) > 1e-9:
+                if np.linalg.norm(a - xy[0]) > np.linalg.norm(b - xy[0]):
+                    a, b = b, a
+                out.append(("line", (float(a[0]), float(a[1])), (float(b[0]), float(b[1]))))
+            continue
+        hit = next(((c, r) for c, r in circles if np.abs(np.linalg.norm(xy - c, axis=1) - r).max() < tol), None)
+        if hit is not None:
+            c, r = hit
+            ang = np.unwrap(np.arctan2(xy[:, 1] - c[1], xy[:, 0] - c[0]))
+            a0, a1 = float(ang[0]), float(ang[-1])
+            if np.linalg.norm(xy[0] - xy[-1]) < tol:            # a whole circle
+                a1 = a0 + math.tau
+            elif a1 < a0:                                       # runs clockwise on the paper: the other way round
+                a0, a1 = a1, a0
+            out.append(("circle", (float(c[0]), float(c[1])), float(r), a0, a1))
+            continue
+        out.append(("poly", [(float(x), float(y)) for x, y in xy]))
+    return out
+
+
+def _drop_doubled(curves, tol):
+    """Curves of a view that another of them already draws: an edge seen end-on lying along the outline, or one
+    exactly behind another (the bottom rim of a plate seen from above). Each line is left out if a longer one on
+    the same line covers it; circles drawn twice are drawn once."""
+    from .common import _line_param
+    lines = sorted((c for c in curves if c[0] == "line"), key=lambda c: -math.dist(c[1], c[2]))
+    kept_by_line: dict = {}
+    out = []
+    q = max(tol * 10, 1e-9)
+    for c in lines:
+        lp = _line_param(c[1], c[2])
+        if lp is None:
+            continue
+        key = (round(lp[0] / 1e-6), round(lp[1] / q))
+        near = [iv for dk in (-1, 0, 1) for dl in (-1, 0, 1) for iv in kept_by_line.get((key[0] + dk, key[1] + dl), ())]
+        if any(a <= lp[2] + tol and lp[3] <= b + tol for a, b in near):
+            continue
+        kept_by_line.setdefault(key, []).append((lp[2], lp[3]))
+        out.append(c)
+    seen = set()
+    for c in curves:
+        if c[0] == "line":
+            continue
+        if c[0] == "circle":
+            k = (round(c[1][0] / q), round(c[1][1] / q), round(c[2] / q), round(c[3], 6), round(c[4], 6))
+            if k in seen:
+                continue
+            seen.add(k)
+        out.append(c)
+    return out
+
+
+@_k
+def hlr_project(shape, d, up, defl=None, fast=False):
+    """Hidden-line views for 2D drawings: {"visible", "hidden", "tangent"}, lists of ("line", p0, p1) /
+    ("circle", centre, r, a0, a1) / ("poly", points) in the view's 2D coordinates. springrep's drawing is exact
+    either way, so `fast` makes no difference; it draws no tangent edges."""
+    right, upv, dv = view_axes(d, up)
+    hit = _HLR_CACHE.get(hlr_key(shape, d, up))
+    if hit is not None and hit[0] is shape:
+        return hit[1]
+    body = compound(solids(shape) or [shape]) if not isinstance(shape, Body) else shape
+    lo, hi = bbox(body)
+    size = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) or 1.0
+    defl = defl or max(size * 2e-4, 1e-3)
+    vis, hid = body.b.hidden_lines(tuple(map(float, -np.asarray(dv, float))), defl)
+    circles = []
+    for e in body.b.edge_ids():
+        c = body.b.edge_curve(e)
+        if c["kind"] == "circle" and abs(abs(np.asarray(c["z"], float) @ dv) - 1) < 1e-9:
+            o = np.asarray(c["origin"], float)
+            circles.append((np.array([o @ right, o @ upv]), float(c["radius"])))
+    tol = max(size * 1e-7, 1e-7)
+    v2 = _hlr_curves_2d(vis, right, upv, circles, max(defl, tol))
+    h2 = _hlr_curves_2d(hid, right, upv, circles, max(defl, tol))
+    v2 = _drop_doubled(v2, size * 1e-6 + 1e-6)
+    res = {"visible": v2, "hidden": _drop_covered(_drop_doubled(h2, size * 1e-6 + 1e-6), v2, size * 1e-6 + 1e-6),
+           "tangent": []}
+    hlr_store(shape, d, up, res)
+    hlr_store(shape, d, up, res, True)
+    return res
+
+
+def hlr_is_quick(shape):
+    """springrep's hidden-line drawing is exact and quick enough to do straight away."""
+    return True
+
+
+def section_faces(cut_shape, p0, n, tol=1e-6):
+    """The cut faces of a section (those lying in the cutting plane), grouped by solid: [[faces of solid 0], …]."""
+    p0, n = np.asarray(p0, float), np.asarray(n, float) / np.linalg.norm(n)
+    out = []
+    for sol in solids(cut_shape):
+        fs = []
+        for f in faces(sol):
+            pl = planar_face_plane(f)
+            if pl is not None and abs(abs(float(pl.normal @ n)) - 1) < 1e-7 and \
+                    abs(float((np.asarray(pl.origin) - p0) @ n)) < tol * 100 + 1e-7:
+                fs.append(f)
+        out.append(fs)
+    return out
+
+
+def hatch_segments(face, origin, along, across, spacing):
+    """Hatch lines filling a flat face: straight lines running `along`, `spacing` apart in the `across`
+    direction, clipped to the face (holes stay empty). [(P, Q)] in 3D."""
+    along = np.asarray(along, float) / np.linalg.norm(along)
+    across = np.asarray(across, float) / np.linalg.norm(across)
+    o = np.asarray(origin, float)
+    segs = []                                               # the face's boundary as 2D chords in (along, across)
+    for e in edges(face):
+        P = np.asarray(discretize_edge(e), float)
+        if len(P) >= 2:
+            ab = np.column_stack([(P - o) @ along, (P - o) @ across])
+            segs.extend(zip(ab[:-1], ab[1:]))
+    if not segs or spacing <= 0:
+        return []
+    A = np.array([s[0] for s in segs]); B = np.array([s[1] for s in segs])
+    bmin, bmax = min(A[:, 1].min(), B[:, 1].min()), max(A[:, 1].max(), B[:, 1].max())
+    if (bmax - bmin) / spacing > 4000:
+        return []
+    out = []
+    for k in range(math.floor(bmin / spacing), math.ceil(bmax / spacing) + 1):
+        y = k * spacing
+        lo, hi = np.minimum(A[:, 1], B[:, 1]), np.maximum(A[:, 1], B[:, 1])
+        m = (lo <= y) & (y < hi)                            # half-open, so a vertex on the line counts once
+        if not m.any():
+            continue
+        t = (y - A[m, 1]) / (B[m, 1] - A[m, 1])
+        xs = np.sort(A[m, 0] + t * (B[m, 0] - A[m, 0]))
+        for x0, x1 in zip(xs[0::2], xs[1::2]):
+            if x1 - x0 > 1e-9:
+                out.append((o + x0 * along + y * across, o + x1 * along + y * across))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- splitting
+def interior_point_solid(sol) -> np.ndarray:
+    """A point inside a solid (its centre of mass if that is inside, else the middle of a face nudged in)."""
+    c = mass_props(sol)["centroid"]
+    if point_in_solid(sol, c):
+        return np.asarray(c, float)
+    lo, hi = bbox(sol)
+    eps = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) * 1e-4 + 1e-6
+    for f in faces(sol):
+        try:
+            q, n = surface_point_normal(f)
+        except KernelError:
+            continue
+        t = np.asarray(q, float) - eps * np.asarray(n, float)
+        if point_in_solid(sol, t):
+            return t
+    return np.asarray(c, float)
+
+
+def _solid_of_surface(face, size, offset=0.0, start_point=None):
+    """The solid a curved face's whole surface bounds, about `size` long (a cylinder or a cone along its axis, a
+    sphere), its radius moved `offset` towards `start_point`; None for any other surface."""
+    b = face.body.b
+    g = b.face_surface(face.i)
+    kind = g["kind"]
+    o, z = np.asarray(g["origin"], float), np.asarray(g["z"], float)
+    r = float(g.get("radius", 0.0))
+    if offset and start_point is not None and kind in ("cylinder", "sphere"):
+        q = np.asarray(start_point, float) - o
+        inside = (np.linalg.norm(q - (q @ z) * z) if kind == "cylinder" else np.linalg.norm(q)) < r
+        r = r - offset if inside else r + offset
+    if r <= 1e-9:
+        return None
+    if kind == "cylinder":
+        return Extended(cylinder(o - z * size, z, r, 2 * size))
+    if kind == "sphere":
+        return Extended(sphere(r, o))
+    return None
+
+
+def extended_face(face, size):
+    """The whole surface a face lies on, big enough (about `size`) to cut right through a part: a plane as a big
+    square, a cylinder all the way round and long, a sphere complete. Other surfaces are used as they are."""
+    fl = _flat(face) if not isinstance(face, Sub) else None
+    if fl is not None:
+        return plane_face(fl.plane, fl.plane.origin, size)
+    if not (isinstance(face, Sub) and face.kind == "face"):
+        return face
+    pl = planar_face_plane(face)
+    if pl is not None:
+        return plane_face(pl, area_centroid(face)[1], size)
+    return _solid_of_surface(face, size) or face
+
+
+def termination_face(face, offset=0.0, start_point=None, size=1e4):
+    """A face to stop an extrude at: the whole (extended) surface of `face`, moved `offset` towards
+    `start_point` (a positive offset stops short of the face). Planes become a big square."""
+    pl = planar_face_plane(face)
+    if pl is not None:
+        return termination_plane(pl, offset, start_point, size)
+    if isinstance(face, Sub) and face.kind == "face":
+        lo, hi = bbox(face.body)
+        ext = _solid_of_surface(face, float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) * 4 + 10,
+                                offset, start_point)
+        if ext is not None:
+            return ext
+    raise KernelError("springrep backend: stopping at that kind of curved face isn't supported yet")
+
+
+def _split_once(piece: Body, tool, sheet_planes=False):
+    """The solids one cutting tool divides a solid into (the solid itself if the tool misses it). sheet_planes: a
+    surface of flat faces cuts along each face's whole plane."""
+    if sheet_planes and isinstance(tool, Body) and _is_sheet(tool.b):
+        fs = faces(tool)
+        if fs and all(planar_face_plane(f) is not None for f in fs):
+            out = [piece]
+            for f in fs:
+                out = [q for pc in out for q in _split_once(pc, f)]
+            return out
+    fl = _flat(tool) if not isinstance(tool, (Body, Extended)) else None
+    if fl is not None:
+        a, b = sr.split(piece.b, tuple(map(float, fl.plane.origin)), tuple(map(float, fl.plane.normal)))
+        out = [Body(x) for x in (a, b) if x.solid_ids()]
+    elif isinstance(tool, Extended) or (isinstance(tool, Body) and not _is_sheet(tool.b)):
+        t = tool.body if isinstance(tool, Extended) else tool
+        out = [x for r in (common(piece, t), cut(piece, t)) for x in solids(r)]
+    elif isinstance(tool, Group):
+        out = [piece]
+        for x in tool.items:
+            out = [q for pc in out for q in _split_once(pc, x, sheet_planes)]
+    else:
+        raise KernelError("springrep backend: splitting with a curved face or a surface of that kind isn't "
+                          "supported yet")
+    return [x for sol in out for x in solids(sol)] or [piece]
+
+
+@_k
+def split_with(shape, tools):
+    """The solids a shape is cut into by any number of cutting surfaces: flat ones (taken as their whole plane),
+    a curved face's whole surface (extended_face) or a solid."""
+    if not solids(shape):
+        raise KernelError("springrep backend: splitting surfaces isn't supported yet")
+    pieces = list(solids(shape))
+    for t in tools:
+        pieces = [q for pc in pieces for q in _split_once(pc, t)]
+    return pieces
+
+
+def split_by_plane(shape, plane: Plane):
+    pieces = split_with(shape, [plane_face(plane, plane.origin, 1.0)])
+    if len(pieces) < 2:
+        raise KernelError("The plane doesn't cut through the part")
+    return pieces
+
+
+def piece_side(piece, tool) -> float:
+    """Which side of a cutting surface a piece cut off by it lies on (+ = the side the surface's normal points
+    to): a face of the piece lying on the surface settles it, else a point inside the piece is tested."""
+    lo, hi = bbox(piece)
+    tol = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) * 1e-6 + 1e-7
+    for f in faces(piece):
+        try:
+            q, n = surface_point_normal(f)
+        except KernelError:
+            continue
+        got = tool_normal_at(q, tool)
+        if got is None or got[0] > tol:
+            continue
+        dot = float(np.asarray(n, float) @ got[2])
+        if abs(dot) > 0.5:
+            return -dot
+    if not solids(piece):
+        return side_of(surface_point_normal(faces(piece)[0])[0], tool)
+    return side_of(interior_point_solid(piece), tool)
+
+
+# ---------------------------------------------------------------------------------------------------- editing solids
+@_k
+def offset_solid(shape, distance, face_list=None):
+    """A solid grown (distance > 0) or shrunk by `distance` all round, its edges rounded as a true offset — or, with
+    face_list, just those faces moved out (or in) by it."""
+    d = float(distance)
+    if abs(d) < 1e-12:
+        return shape
+    body = _body(shape)
+    if face_list:
+        out = Body(sr.offset_faces(body.b, [(f.i, d) for f in face_list if isinstance(f, Sub) and f.body is body]))
+    else:
+        out = Body(sr.offset(body.b, d, _feature("offset")))
+    if not out.b.solid_ids() or volume(out) <= 1e-9:
+        raise KernelError("Couldn't offset the tools by this much — try a smaller offset")
+    return out
+
+
+@_k
+def delete_faces(shape, faces_, mode="heal"):
+    """Remove faces from a body: heal = the faces round them grow to close the gap (removes fillets, chamfers,
+    bosses, holes), open = leave the opening (a surface). A flat cap over the opening isn't supported yet."""
+    faces_ = list(faces_)
+    if not faces_:
+        raise KernelError("Select faces to delete")
+    body = _body(shape)
+    ids = [f.i for f in faces_ if isinstance(f, Sub) and f.body is body]
+    if mode == "heal":
+        try:
+            out = Body(sr.delete_faces(body.b, ids))
+        except sr.SpringrepError as exc:
+            raise KernelError("Couldn't heal over those faces — select the whole fillet / chamfer / hole, "
+                              "or try Cap") from exc
+        if not out.b.solid_ids():
+            raise KernelError("Couldn't heal over those faces — select the whole fillet / chamfer / hole, "
+                              "or try Cap")
+        return out
+    if mode == "open":
+        keep = [i for i in body.b.face_ids() if i not in set(ids)]
+        if not keep:
+            raise KernelError("Those faces can't be deleted from this part")
+        return Body(sr.sheet_from_faces(body.b, keep))
+    raise NotSupported("springrep backend: capping the opening with a flat face isn't supported yet")
+
+
+@_k
+def enclosed_volumes(shapes):
+    """The volumes closed off between solids and flat surfaces (taken as their whole plane) that meet or cross:
+    a box round everything is cut apart along each of them, and the cells that don't reach its sides are kept.
+    None if that fails."""
+    lo, hi = bbox(compound([x for s in shapes for x in ([s] if not isinstance(s, Group) else s.items)]))
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    pad = 0.1 * float(np.linalg.norm(hi - lo)) + 1.0
+    blo, bhi = lo - pad, hi + pad
+    cells = [box_between(blo, bhi)]
+    for s in shapes:
+        cells = [q for c in cells for q in _split_once(c, s, sheet_planes=True)]
+    tol = 1e-6 * float(np.linalg.norm(bhi - blo))
+    out = []
+    for c in cells:
+        a, b = bbox(c)
+        if np.all(np.asarray(a) > blo + tol) and np.all(np.asarray(b) < bhi - tol):
+            out.append(c)
+    return compound(out) if out else None
+
+
+# ---------------------------------------------------------------------------------------------------- threads
+_ROD_CACHE: dict = {}
+
+
+def _thread_frame(origin, axis) -> np.ndarray:
+    """4x4 transform from the local Z-up thread frame to world (origin, axis)."""
+    z = np.asarray(axis, float) / np.linalg.norm(axis)
+    x = _x_for(z)
+    M = np.eye(4)
+    M[:3, 0], M[:3, 1], M[:3, 2], M[:3, 3] = x, np.cross(z, x), z, np.asarray(origin, float)
+    return M
+
+
+def _threaded_rod(rmin, rmaj, pitch, a, b, left=False, angle=60.0, starts=1):
+    """A threaded rod about +Z from z=a to z=b (core at rmin, crests at rmaj), with ISO proportions (crest flat
+    P/8) and this included flank angle; `starts` teeth one pitch apart, each with a lead of starts × pitch. Each
+    tooth is a trapezoid in a plane through the axis screwed round it, its base a little inside the core.
+    Identical rods are built once."""
+    key = tuple(round(float(x), 9) for x in (rmin, rmaj, pitch, a, b, angle)) + (bool(left), int(starts))
+    hit = _ROD_CACHE.get(key)
+    if hit is not None:
+        return hit
+    P, n = float(pitch), int(starts)
+    if n < 1:
+        raise KernelError("A thread needs at least one start")
+    if rmaj - rmin < 1e-3:
+        raise KernelError("Thread is too shallow")
+    if b - a <= 1e-6:
+        raise KernelError("Thread length must be positive")
+    lead = n * P
+    eps = 0.05 * P
+    w_in = 0.75 * P + 2 * eps * math.tan(math.radians(float(angle) / 2))
+    w_out = 0.125 * P
+    start = a - 2 * lead
+    turns = int(math.ceil((b + 2 * lead - start) / lead))
+    r_in = rmin - eps
+    frame = _frame((0.0, 0.0, 0.0), (0.0, -1.0, 0.0), (1.0, 0.0, 0.0))   # the xz plane: (u, v) = (r, z)
+    rod = cylinder((0, 0, start - 1.5 * lead), (0, 0, 1), rmin, turns * lead + (n - 1) * P + 3 * lead)
+    for k in range(n):
+        z0 = start + k * P
+        pts = [(r_in, z0 - w_in / 2), (rmaj, z0 - w_out / 2), (rmaj, z0 + w_out / 2), (r_in, z0 + w_in / 2)]
+        prof = sr.Profile([[("line", pts[i], pts[(i + 1) % 4], f"flank{i}") for i in range(4)]])
+        tooth = Body(sr.helix(prof, frame, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), lead / math.tau,
+                              -1.0 if left else 1.0, turns * math.tau, _feature("thread")))
+        rod = fuse(rod, tooth)
+    rod = common(rod, cylinder((0, 0, a), (0, 0, 1), rmaj + 0.1 * P, b - a))
+    if len(_ROD_CACHE) > 64:
+        _ROD_CACHE.pop(next(iter(_ROD_CACHE)))
+    _ROD_CACHE[key] = rod
+    return rod
+
+
+@_k
+def threaded_plugs(origin, axis, major, pitch, z0, z1, core_r=None, extend=(True, True), left=False, clearance=0.0,
+                   angle=60.0, starts=1):
+    """Solids that, cut from a part, leave an internal (tapped) thread along `axis` between distances z0 and z1
+    from `origin` (see the OpenCascade backend for the arguments)."""
+    P = float(pitch)
+    rmaj = major / 2 + clearance
+    rmin = max(rmaj - thread_depth(P, angle), core_r or 0.0)
+    run = 2 * P * max(1, int(starts))
+    a = z0 - (run if extend[0] else 0.0)
+    b = z1 + (run if extend[1] else 0.0)
+    return [located(_threaded_rod(rmin, rmaj, P, a, b, left, angle, starts), _thread_frame(origin, axis))]
+
+
+@_k
+def cut_internal_thread(shape, origin, axis, major, pitch, z0, z1, **kw):
+    """Tap a thread into `shape`: cut the threaded plug out of it."""
+    n0 = len(faces(shape))
+    for plug in threaded_plugs(origin, axis, major, pitch, z0, z1, **kw):
+        shape = cut(shape, plug)
+    if len(faces(shape)) <= n0:
+        raise KernelError("The thread didn't cut into any material here")
+    return shape
+
+
+def cut_internal_threads(shape, jobs):
+    """Tap several threads: jobs are cut_internal_thread argument tuples (origin, axis, major, pitch, z0, z1, kw)."""
+    for origin, axis, major, pitch, z0, z1, kw in jobs:
+        shape = cut_internal_thread(shape, origin, axis, major, pitch, z0, z1, **kw)
+    return shape
+
+
+@_k
+def external_thread(shape, origin, axis, shaft_r, pitch, z0, z1, left=False, clearance=0.0, angle=60.0, starts=1):
+    """Thread a round shaft: the plain section between z0 and z1 is replaced by a threaded rod whose crests sit
+    on the shaft's surface (less any clearance)."""
+    P = float(pitch)
+    rmaj = shaft_r - clearance
+    M = _thread_frame(origin, axis)
+    sleeve = located(cylinder((0, 0, z0), (0, 0, 1), shaft_r + 0.1 * P, z1 - z0), M)
+    n0 = len(faces(shape))
+    rod = located(_threaded_rod(rmaj - thread_depth(P, angle), rmaj, P, z0, z1, left, angle, starts), M)
+    lo, hi = bbox(shape)
+    slo, shi = bbox(sleeve)
+    if np.all(np.asarray(lo) >= np.asarray(slo) - 1e-6) and np.all(np.asarray(hi) <= np.asarray(shi) + 1e-6):
+        return rod                          # the whole length of a plain rod: the threaded rod is all there is
+    out = fuse(cut(shape, sleeve), rod)
+    if len(faces(out)) <= n0:
+        raise KernelError("Couldn't thread this shaft")
+    return out
+
+
+@_k
+def lead_in_tool(origin, axis, rmin, rmaj, z_end, outward, internal, pitch):
+    """A ring that, cut from a thread's open end, leaves a 45° lead-in chamfer (see the OpenCascade backend)."""
+    s = 1.0 if outward > 0 else -1.0
+    ext = 0.2 * float(pitch)
+    if internal:
+        lo = rmin - 0.05 * pitch
+        pts = [(rmaj, z_end), (rmaj + ext, z_end + s * ext), (lo, z_end + s * ext), (lo, z_end - s * (rmaj - lo))]
+    else:
+        hi = rmaj + 0.1 * pitch
+        pts = [(rmin, z_end), (rmin, z_end + s * ext), (hi, z_end + s * ext), (hi, z_end - s * (hi - rmin))]
+    area2 = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))
+    if area2 < 0:
+        pts = pts[::-1]
+    prof = sr.Profile([[("line", pts[i], pts[(i + 1) % 4], f"lead{i}") for i in range(4)]])
+    frame = _frame((0.0, 0.0, 0.0), (0.0, -1.0, 0.0), (1.0, 0.0, 0.0))
+    ring = Body(sr.revolve(prof, frame, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), math.tau, _feature("leadin")))
+    return located(ring, _thread_frame(origin, axis))
+
+
+def heal(shape):
+    """The shape as it is: springrep's operations leave nothing to repair (its check refuses what isn't valid)."""
+    return shape
+
+
+# ---------------------------------------------------------------------------------------------------- rounds and fills
+def fillet_frame(shape, edge, t_frac=0.5):
+    """At a point along an edge (t_frac of the way): (point, unit tangent, outward normals n1, n2 of its two faces,
+    convex?) — or None for an edge without two faces (or where the faces' normals can't be found)."""
+    fs = faces_at_edge(shape, edge)
+    if len(fs) != 2:
+        return None
+    (p,), (tan,) = _edge_at(edge, [float(t_frac)])
+    p, tan = np.asarray(p, float), np.asarray(tan, float)
+    if np.linalg.norm(tan) < 1e-12:
+        return None
+    b = edge.body.b
+    n1, n2 = (np.asarray(b.face_normal_near(f.i, tuple(map(float, p))), float) for f in fs)
+    if abs(float(n1 @ n2)) > 1 - 1e-9:
+        return None
+    lo, hi = bbox(edge.body)
+    eps = 1e-4 * float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) + 1e-7
+    bis = (n1 + n2) / np.linalg.norm(n1 + n2)
+    convex = point_in_solid(edge.body, p - eps * bis)       # just inside, between the faces: material there
+    return p, tan / np.linalg.norm(tan), n1, n2, bool(convex)
+
+
+def fillet_outline(shape, edge, radius, samples=16, arcs=(0.0, 0.5, 1.0)):
+    """Where a round of `radius` on this edge would run, without making it: the two lines where a ball rolled
+    along the edge touches its faces, and arcs across the round at a few places ([] when it can't be told)."""
+    lines_a, lines_b, cross = [], [], []
+    r = float(radius)
+    for k in range(samples + 1):
+        f = k / samples
+        fr = fillet_frame(shape, edge, f)
+        if fr is None:
+            return []
+        p, t, n1, n2, convex = fr
+        s = -1.0 if convex else 1.0
+        try:
+            c = p + np.linalg.solve(np.array([n1, n2, t]), np.array([s * r, s * r, 0.0]))
+        except np.linalg.LinAlgError:
+            return []
+        a, b = c - s * r * n1, c - s * r * n2
+        lines_a.append(a)
+        lines_b.append(b)
+        if any(abs(f - x) < 0.5 / samples for x in arcs):
+            u, v = a - c, b - c
+            ang = math.acos(max(-1.0, min(1.0, float(np.dot(u, v)) / (r * r))))
+            if ang < 1e-9:
+                continue
+            w = np.cross(np.cross(u, v), u)
+            w = w / np.linalg.norm(w) * r
+            cross.append(np.array([c + math.cos(ang * i / 12) * u + math.sin(ang * i / 12) * w for i in range(13)]))
+    return [np.array(lines_a), np.array(lines_b)] + cross
+
+
+def _fill_span(e, rev):
+    """A loop edge as a span for springrep's fill, run backwards if rev."""
+    if isinstance(e, Sub) and e.kind == "edge":
+        return ("edge", e.body.b, e.i, bool(rev))
+    if isinstance(e, SketchEdge):
+        s, pl = e.seg(), e.face.plane
+        if s[0] == "line":
+            a, b = pl.to_world(*s[1]), pl.to_world(*s[2])
+            return ("line", *(map(tuple, (b, a) if rev else (a, b))))
+        c, r, a0, sw = s[1], s[2], s[3], s[4]
+        a1 = a0 + sw
+        return ("arc", tuple(pl.to_world(*c)), tuple(map(float, pl.normal)), tuple(map(float, pl.xdir)), float(r),
+                *((a1, a0) if rev else (a0, a1)))
+    raise KernelError("springrep backend: can't fill along that kind of edge")
+
+
+@_k
+def fill_face(bounds, continuity="position", points=()):
+    """A surface patch over a closed loop of edges: bounds = [(edge, the face it borders or None)]. springrep fills
+    a loop meeting its edges only: not tangent to the faces beside them, nor through guide points."""
+    uniq = []
+    for e, face in bounds:
+        if not any(same(e, u) for u, _f in uniq):
+            uniq.append((e, face))
+    if not uniq:
+        raise KernelError("Pick the edges or sketch curves around the area to fill")
+    if list(points):
+        raise NotSupported("springrep backend: a fill through guide points isn't supported yet")
+    if continuity == "tangent" and any(f is not None for _e, f in uniq):
+        raise NotSupported("springrep backend: a fill tangent to the faces beside it isn't supported yet")
+    es = [e for e, _f in uniq]
+    ends = [tuple(np.asarray(q, float) for q in _edge_at(e, [0.0, 1.0])[0]) for e in es]
+    lo, hi = bbox(Group(es))
+    tol = 1e-6 * float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) + 1e-7
+    order, used = [(0, False)], {0}
+    cur = ends[0][1]
+    while len(used) < len(es):
+        nxt = None
+        for k in range(len(es)):
+            if k in used:
+                continue
+            if np.linalg.norm(ends[k][0] - cur) < 100 * tol:
+                nxt = (k, False)
+            elif np.linalg.norm(ends[k][1] - cur) < 100 * tol:
+                nxt = (k, True)
+            if nxt:
+                break
+        if nxt is None:
+            raise KernelError("The edges must join up into one closed loop (a gap or a stray edge is in the way)")
+        order.append(nxt)
+        used.add(nxt[0])
+        cur = ends[nxt[0]][0] if nxt[1] else ends[nxt[0]][1]
+    if np.linalg.norm(cur - ends[0][0]) > 100 * tol:
+        raise KernelError("The edges must join up into one closed loop (a gap or a stray edge is in the way)")
+    try:
+        sheet = sr.fill([_fill_span(es[k], rev) for k, rev in order], _feature("fill"))
+    except sr.SpringrepError as exc:
+        raise KernelError("Couldn't fill this loop") from exc
+    return Sub(Body(sheet), "face", next(iter(sheet.face_ids())))

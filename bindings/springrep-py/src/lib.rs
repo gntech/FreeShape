@@ -361,6 +361,36 @@ impl Brep {
     }
 }
 
+fn curve_dict<'py>(py: Python<'py>, curve: Option<&Curve>, range: (f64, f64)) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    match curve {
+        None => d.set_item("kind", "degenerate")?,
+        Some(Curve::Line(l)) => {
+            d.set_item("kind", "line")?;
+            d.set_item("origin", t3(l.origin))?;
+            d.set_item("dir", t3(l.dir))?;
+        }
+        Some(Curve::Circle(c)) => {
+            d.set_item("kind", "circle")?;
+            frame_dict(&d, &c.frame)?;
+            d.set_item("radius", c.radius)?;
+        }
+        Some(Curve::Ellipse(c)) => {
+            d.set_item("kind", "ellipse")?;
+            frame_dict(&d, &c.frame)?;
+            d.set_item("major", c.major)?;
+            d.set_item("minor", c.minor)?;
+        }
+        Some(Curve::BSpline(_)) => d.set_item("kind", "bspline")?,
+        Some(Curve::Nurbs(_)) => d.set_item("kind", "nurbs")?,
+        Some(Curve::Intersection(_)) => d.set_item("kind", "intersection")?,
+        #[allow(unreachable_patterns)]
+        Some(_) => d.set_item("kind", "other")?,
+    }
+    d.set_item("range", range)?;
+    Ok(d)
+}
+
 #[pymethods]
 impl Brep {
     fn face_ids(&self) -> Vec<usize> {
@@ -492,33 +522,55 @@ impl Brep {
     /// The edge's curve: {"kind", ...}, or {"kind": "degenerate"} for a pole.
     fn edge_curve<'py>(&self, py: Python<'py>, e: usize) -> PyResult<Bound<'py, PyDict>> {
         let edge = self.b.edge(self.edge(e)?);
-        let d = PyDict::new(py);
-        match &edge.curve {
-            None => d.set_item("kind", "degenerate")?,
-            Some(Curve::Line(l)) => {
-                d.set_item("kind", "line")?;
-                d.set_item("origin", t3(l.origin))?;
-                d.set_item("dir", t3(l.dir))?;
+        curve_dict(py, edge.curve.as_ref(), edge.range)
+    }
+
+    /// Where the plane through `origin` square to `normal` cuts the faces (solid or sheet): [(closed, [(curve
+    /// dict, points)])], each curve's pieces in order along it, points every chord within `linear`.
+    #[pyo3(signature = (origin, normal, linear = 0.01))]
+    #[allow(clippy::type_complexity)]
+    fn slice<'py>(
+        &self,
+        py: Python<'py>,
+        origin: &Bound<'py, PyAny>,
+        normal: &Bound<'py, PyAny>,
+        linear: f64,
+    ) -> PyResult<Vec<(bool, Vec<(Bound<'py, PyDict>, Vec<(f64, f64, f64)>)>)>> {
+        let (o, n) = (v3(origin)?, v3(normal)?);
+        let curves = py.detach(|| measure::slice(&self.b, o, n)).map_err(err)?;
+        let opts = MeshOptions::new(linear, 0.2);
+        let mut out = Vec::new();
+        for c in curves {
+            let mut pieces = Vec::new();
+            for e in &c.edges {
+                let (t0, t1) = e.range;
+                let ts = ::springrep::mesh::edge_params(&e.curve, t0, t1, &opts);
+                let mut pts: Vec<(f64, f64, f64)> = ts.into_iter().map(|t| t3(e.curve.eval(t))).collect();
+                if e.reversed {
+                    pts.reverse();
+                }
+                let d = curve_dict(py, Some(&e.curve), e.range)?;
+                d.set_item("reversed", e.reversed)?;
+                pieces.push((d, pts));
             }
-            Some(Curve::Circle(c)) => {
-                d.set_item("kind", "circle")?;
-                frame_dict(&d, &c.frame)?;
-                d.set_item("radius", c.radius)?;
-            }
-            Some(Curve::Ellipse(c)) => {
-                d.set_item("kind", "ellipse")?;
-                frame_dict(&d, &c.frame)?;
-                d.set_item("major", c.major)?;
-                d.set_item("minor", c.minor)?;
-            }
-            Some(Curve::BSpline(_)) => d.set_item("kind", "bspline")?,
-            Some(Curve::Nurbs(_)) => d.set_item("kind", "nurbs")?,
-            Some(Curve::Intersection(_)) => d.set_item("kind", "intersection")?,
-            #[allow(unreachable_patterns)]
-            Some(_) => d.set_item("kind", "other")?,
+            out.push((c.closed, pieces));
         }
-        d.set_item("range", edge.range)?;
-        Ok(d)
+        Ok(out)
+    }
+
+    /// The hidden-line drawing seen along `direction`: (visible polylines, hidden polylines), each chord within
+    /// `tolerance` of its curve.
+    #[allow(clippy::type_complexity)]
+    fn hidden_lines(
+        &self,
+        py: Python<'_>,
+        direction: &Bound<'_, PyAny>,
+        tolerance: f64,
+    ) -> PyResult<(Vec<Vec<(f64, f64, f64)>>, Vec<Vec<(f64, f64, f64)>>)> {
+        let d = v3(direction)?;
+        let dr = py.detach(|| ::springrep::draw::hidden_lines(&self.b, d, tolerance)).map_err(err)?;
+        let conv = |v: Vec<Vec<Vec3>>| v.into_iter().map(|l| l.into_iter().map(t3).collect()).collect();
+        Ok((conv(dr.visible), conv(dr.hidden)))
     }
 
     /// (start vertex, end vertex).
@@ -987,6 +1039,89 @@ fn read_step(py: Python<'_>, text: &[u8], feature: &str) -> PyResult<Brep> {
     Ok(brep(py.detach(|| step::read_part(&t, feature)).map_err(err)?))
 }
 
+/// `body` cut by the plane through `origin` square to `normal`: (the part on the normal's side, the other part).
+#[pyfunction]
+fn split(py: Python<'_>, body: &Brep, origin: &Bound<'_, PyAny>, normal: &Bound<'_, PyAny>) -> PyResult<(Brep, Brep)> {
+    let (o, n) = (v3(origin)?, v3(normal)?);
+    let (a, b) = py.detach(|| boolean::split(&body.b, o, n)).map_err(err)?;
+    Ok((brep(a), brep(b)))
+}
+
+/// The solid grown (distance > 0) or shrunk (< 0) by `distance` all round.
+#[pyfunction]
+fn offset(py: Python<'_>, body: &Brep, distance: f64, feature: &str) -> PyResult<Brep> {
+    Ok(brep(py.detach(|| ::springrep::edit::offset(&body.b, distance, feature)).map_err(err)?))
+}
+
+/// The solid with each face of [(face, distance)] moved that far along its outward normal.
+#[pyfunction]
+fn offset_faces(py: Python<'_>, body: &Brep, by: Vec<(usize, f64)>) -> PyResult<Brep> {
+    #[allow(clippy::disallowed_types)]
+    let mut m = std::collections::HashMap::new();
+    for (f, d) in by {
+        m.insert(body.face(f)?, d);
+    }
+    Ok(brep(py.detach(|| ::springrep::edit::offset_faces(&body.b, &m)).map_err(err)?))
+}
+
+/// The solid with `faces` taken out and the gap closed by the faces round it, run on until they meet.
+#[pyfunction]
+fn delete_faces(py: Python<'_>, body: &Brep, faces: Vec<usize>) -> PyResult<Brep> {
+    let fs: Vec<FaceId> = faces.into_iter().map(|f| body.face(f)).collect::<PyResult<_>>()?;
+    Ok(brep(py.detach(|| ::springrep::edit::delete_faces(&body.b, &fs)).map_err(err)?))
+}
+
+/// `profile` on `frame` screwed about the axis through `origin` along `axis`, rising `rise` mm a radian
+/// (sign 1 right-handed, -1 left), through `angle` radians.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn helix(
+    py: Python<'_>,
+    profile: &Profile,
+    frame: &Frame,
+    origin: &Bound<'_, PyAny>,
+    axis: &Bound<'_, PyAny>,
+    rise: f64,
+    sign: f64,
+    angle: f64,
+    feature: &str,
+) -> PyResult<Brep> {
+    let screw = sweep::Helix { origin: v3(origin)?, axis: v3(axis)?, rise, sign };
+    Ok(brep(py.detach(|| sweep::helix(&profile.p, &frame.f, &screw, angle, feature)).map_err(err)?))
+}
+
+/// A sheet filling a closed loop of spans: ("edge", brep, edge, reversed), ("line", a, b) or
+/// ("arc", centre, normal, x direction, radius, a0, a1) (angles in radians; a1 < a0 runs backwards).
+#[pyfunction]
+fn fill(py: Python<'_>, spans: &Bound<'_, PyList>, feature: &str) -> PyResult<Brep> {
+    use ::springrep::sew::Span;
+    let mut out = Vec::new();
+    for sp in spans.iter() {
+        let t = sp.cast::<PyTuple>()?;
+        let kind: String = t.get_item(0)?.extract()?;
+        out.push(match kind.as_str() {
+            "edge" => {
+                let item = t.get_item(1)?;
+                let b = item.cast::<Brep>()?.borrow();
+                let e: usize = t.get_item(2)?.extract()?;
+                let rev: bool = t.get_item(3)?.extract()?;
+                let edge = b.b.edge(b.edge(e)?);
+                let c = edge.curve.clone().ok_or_else(|| PyValueError::new_err("a fill can't run along a point"))?;
+                let (t0, t1) = edge.range;
+                if rev { Span::new(c, t1, t0) } else { Span::new(c, t0, t1) }
+            }
+            "line" => Span::line(v3(&t.get_item(1)?)?, v3(&t.get_item(2)?)?).map_err(err)?,
+            "arc" => {
+                let f = SFrame::new(v3(&t.get_item(1)?)?, v3(&t.get_item(2)?)?, v3(&t.get_item(3)?)?).map_err(err)?;
+                let circle = ::springrep::geom::Circle { frame: f, radius: t.get_item(4)?.extract()? };
+                Span::new(Curve::Circle(circle), t.get_item(5)?.extract()?, t.get_item(6)?.extract()?)
+            }
+            _ => return Err(PyValueError::new_err("a span is edge, line or arc")),
+        });
+    }
+    Ok(brep(py.detach(|| ::springrep::sheet::fill(&out, feature)).map_err(err)?))
+}
+
 /// Several breps in springrep's own binary encoding, kept apart (from_bytes gives them back in order).
 #[pyfunction]
 fn to_bytes_all<'py>(py: Python<'py>, breps: Vec<PyRef<'py, Brep>>) -> Bound<'py, PyBytes> {
@@ -1040,6 +1175,12 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(sheet_offset, m)?,
         wrap_pyfunction!(from_bytes, m)?,
         wrap_pyfunction!(to_bytes_all, m)?,
+        wrap_pyfunction!(split, m)?,
+        wrap_pyfunction!(offset, m)?,
+        wrap_pyfunction!(offset_faces, m)?,
+        wrap_pyfunction!(delete_faces, m)?,
+        wrap_pyfunction!(helix, m)?,
+        wrap_pyfunction!(fill, m)?,
     ] {
         m.add_function(f)?;
     }
