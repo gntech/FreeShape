@@ -13,6 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 use ::springrep::geom::Curve;
+use ::springrep::geom::NurbsCurve;
 use ::springrep::geom::Surface;
 use ::springrep::math::{Frame as SFrame, Transform as STransform, Vec2, Vec3};
 use ::springrep::mesh::{MeshOptions, display};
@@ -139,7 +140,8 @@ impl Transform {
 // ------------------------------------------------------------------------------------------------ profiles
 
 /// A segment given from Python: ("line", a, b[, name]), ("arc", centre, radius, start, sweep[, name])
-/// (radians, counter-clockwise when sweep > 0) or ("circle", centre, radius[, name]).
+/// (radians, counter-clockwise when sweep > 0), ("circle", centre, radius[, name]) or
+/// ("nurbs", degree, knots, control points, weights or None[, name]), run along its parameter.
 fn segment(o: &Bound<'_, PyAny>, i: usize) -> PyResult<NamedSegment> {
     let t = o.cast::<PyTuple>()?;
     let kind: String = t.get_item(0)?.extract()?;
@@ -159,6 +161,18 @@ fn segment(o: &Bound<'_, PyAny>, i: usize) -> PyResult<NamedSegment> {
             let c = v2(&t.get_item(1)?)?;
             let r: f64 = t.get_item(2)?.extract()?;
             Ok(NamedSegment::new(Segment::Circle { center: c, radius: r, ccw: true }, name_at(3)?))
+        }
+        "nurbs" => {
+            let degree: usize = t.get_item(1)?.extract()?;
+            let knots: Vec<f64> = t.get_item(2)?.extract()?;
+            let mut ctrl = Vec::new();
+            for p in t.get_item(3)?.try_iter()? {
+                let q = v2(&p?)?;
+                ctrl.push(Vec3::new(q.x, q.y, 0.0));
+            }
+            let weights: Option<Vec<f64>> = t.get_item(4)?.extract()?;
+            let curve = NurbsCurve::new(degree, knots, ctrl, weights).map_err(err)?;
+            Ok(NamedSegment::new(Segment::Nurbs { curve, reversed: false }, name_at(5)?))
         }
         _ => Err(PyValueError::new_err(format!("unknown segment kind {kind:?}"))),
     }
@@ -932,6 +946,23 @@ fn fillet_edges(py: Python<'_>, body: &Brep, edges: Vec<usize>, radius: f64, fea
     Ok(brep(py.detach(|| blend::fillet_edges(&body.b, &es, radius, feature)).map_err(err)?))
 }
 
+/// Each edge (index) rounded at its own radius: [(edge, radius)].
+#[pyfunction]
+fn fillet_radii(py: Python<'_>, body: &Brep, edges: Vec<(usize, f64)>, feature: &str) -> PyResult<Brep> {
+    let es: Vec<(EdgeId, f64)> = edges.into_iter().map(|(e, r)| Ok((body.edge(e)?, r))).collect::<PyResult<_>>()?;
+    Ok(brep(py.detach(|| blend::fillet_radii(&body.b, &es, feature)).map_err(err)?))
+}
+
+/// The chain of edge `edge` rounded with a radius running evenly from `r_from` at the end nearest `start` to
+/// `r_to` at the other.
+#[pyfunction]
+fn fillet_variable(py: Python<'_>, body: &Brep, edge: usize, start: &Bound<'_, PyAny>, r_from: f64, r_to: f64,
+                   feature: &str) -> PyResult<Brep> {
+    let e = body.edge(edge)?;
+    let p = v3(start)?;
+    Ok(brep(py.detach(|| blend::fillet_variable(&body.b, e, p, r_from, r_to, feature)).map_err(err)?))
+}
+
 /// The edges (indices) bevelled by `distance` on both faces; new faces "feature.bevel_<i>".
 #[pyfunction]
 fn chamfer_edges(py: Python<'_>, body: &Brep, edges: Vec<usize>, distance: f64, feature: &str) -> PyResult<Brep> {
@@ -1039,6 +1070,54 @@ fn read_step(py: Python<'_>, text: &[u8], feature: &str) -> PyResult<Brep> {
     Ok(brep(py.detach(|| step::read_part(&t, feature)).map_err(err)?))
 }
 
+/// The solids of a STEP file, each on its own: [(brep, product name or None, the names of the uses placing it
+/// from the root down, colour or None, [(face, colour)])], faces named "feature.<n>".
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn read_step_parts(py: Python<'_>, text: &[u8], feature: &str)
+    -> PyResult<Vec<(Brep, Option<String>, Vec<String>, Option<(f64, f64, f64)>, Vec<(usize, (f64, f64, f64))>)>> {
+    let t = text.to_vec();
+    let feature = feature.to_string();
+    let imp = py.detach(move || step::read(&t, &feature)).map_err(err)?;
+    let mut by_source: std::collections::HashMap<u64, [f64; 3]> = std::collections::HashMap::new();
+    for (f, c) in &imp.face_colours {
+        let src = imp.face_sources.get(f.index()).copied().unwrap_or(0);
+        if src != 0 {
+            by_source.insert(src, *c);
+        }
+    }
+    let mut out = Vec::new();
+    for (k, body) in imp.bodies.iter().enumerate() {
+        let (part, sources) = imp.body(k);
+        let faces: Vec<(usize, (f64, f64, f64))> = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, src)| by_source.get(src).map(|c| (i, (c[0], c[1], c[2]))))
+            .collect();
+        out.push((brep(part), body.name.clone(), body.instance.clone(), body.colour.map(|c| (c[0], c[1], c[2])), faces));
+    }
+    Ok(out)
+}
+
+/// An assembly as STEP text: parts [(brep, name, colour or None)] and instances [(name, part, rotation rows,
+/// translation)], each a rigid placement of its part.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn write_step_assembly(py: Python<'_>, name: &str, parts: Vec<(PyRef<'_, Brep>, String, Option<(f64, f64, f64)>)>,
+                       instances: Vec<(String, usize, [[f64; 3]; 3], (f64, f64, f64))>) -> PyResult<String> {
+    let ps: Vec<step::Part> = parts
+        .iter()
+        .map(|(b, n, c)| step::Part::new(n.as_str(), &b.b, c.map(|c| [c.0, c.1, c.2])))
+        .collect();
+    let mut ins = Vec::new();
+    for (n, k, r, t) in &instances {
+        let at = STransform::rigid(*r, Vec3::new(t.0, t.1, t.2)).map_err(err)?;
+        ins.push(step::Instance::new(n.as_str(), *k, at));
+    }
+    let _ = py;
+    step::write_assembly(name, &ps, &ins).map_err(err)
+}
+
 /// `body` cut by the plane through `origin` square to `normal`: (the part on the normal's side, the other part).
 #[pyfunction]
 fn split(py: Python<'_>, body: &Brep, origin: &Bound<'_, PyAny>, normal: &Bound<'_, PyAny>) -> PyResult<(Brep, Brep)> {
@@ -1090,36 +1169,71 @@ fn helix(
     Ok(brep(py.detach(|| sweep::helix(&profile.p, &frame.f, &screw, angle, feature)).map_err(err)?))
 }
 
-/// A sheet filling a closed loop of spans: ("edge", brep, edge, reversed), ("line", a, b) or
-/// ("arc", centre, normal, x direction, radius, a0, a1) (angles in radians; a1 < a0 runs backwards).
+/// A span from Python: ("edge", brep, edge, reversed), ("line", a, b) or ("arc", centre, normal, x direction,
+/// radius, a0, a1) (angles in radians; a1 < a0 runs backwards).
+fn span_of(sp: &Bound<'_, PyAny>) -> PyResult<::springrep::sew::Span> {
+    use ::springrep::sew::Span;
+    let t = sp.cast::<PyTuple>()?;
+    let kind: String = t.get_item(0)?.extract()?;
+    Ok(match kind.as_str() {
+        "edge" => {
+            let item = t.get_item(1)?;
+            let b = item.cast::<Brep>()?.borrow();
+            let e: usize = t.get_item(2)?.extract()?;
+            let rev: bool = t.get_item(3)?.extract()?;
+            let edge = b.b.edge(b.edge(e)?);
+            let c = edge.curve.clone().ok_or_else(|| PyValueError::new_err("a span can't run along a point"))?;
+            let (t0, t1) = edge.range;
+            if rev { Span::new(c, t1, t0) } else { Span::new(c, t0, t1) }
+        }
+        "line" => Span::line(v3(&t.get_item(1)?)?, v3(&t.get_item(2)?)?).map_err(err)?,
+        "arc" => {
+            let f = SFrame::new(v3(&t.get_item(1)?)?, v3(&t.get_item(2)?)?, v3(&t.get_item(3)?)?).map_err(err)?;
+            let circle = ::springrep::geom::Circle { frame: f, radius: t.get_item(4)?.extract()? };
+            Span::new(Curve::Circle(circle), t.get_item(5)?.extract()?, t.get_item(6)?.extract()?)
+        }
+        _ => return Err(PyValueError::new_err("a span is edge, line or arc")),
+    })
+}
+
+/// A sheet filling a closed loop of spans (see span_of).
 #[pyfunction]
 fn fill(py: Python<'_>, spans: &Bound<'_, PyList>, feature: &str) -> PyResult<Brep> {
-    use ::springrep::sew::Span;
-    let mut out = Vec::new();
-    for sp in spans.iter() {
-        let t = sp.cast::<PyTuple>()?;
-        let kind: String = t.get_item(0)?.extract()?;
-        out.push(match kind.as_str() {
-            "edge" => {
-                let item = t.get_item(1)?;
-                let b = item.cast::<Brep>()?.borrow();
-                let e: usize = t.get_item(2)?.extract()?;
-                let rev: bool = t.get_item(3)?.extract()?;
-                let edge = b.b.edge(b.edge(e)?);
-                let c = edge.curve.clone().ok_or_else(|| PyValueError::new_err("a fill can't run along a point"))?;
-                let (t0, t1) = edge.range;
-                if rev { Span::new(c, t1, t0) } else { Span::new(c, t0, t1) }
-            }
-            "line" => Span::line(v3(&t.get_item(1)?)?, v3(&t.get_item(2)?)?).map_err(err)?,
-            "arc" => {
-                let f = SFrame::new(v3(&t.get_item(1)?)?, v3(&t.get_item(2)?)?, v3(&t.get_item(3)?)?).map_err(err)?;
-                let circle = ::springrep::geom::Circle { frame: f, radius: t.get_item(4)?.extract()? };
-                Span::new(Curve::Circle(circle), t.get_item(5)?.extract()?, t.get_item(6)?.extract()?)
-            }
-            _ => return Err(PyValueError::new_err("a span is edge, line or arc")),
-        });
-    }
+    let out: Vec<_> = spans.iter().map(|sp| span_of(&sp)).collect::<PyResult<_>>()?;
     Ok(brep(py.detach(|| ::springrep::sheet::fill(&out, feature)).map_err(err)?))
+}
+
+/// The solid closed by faces of breps [(brep, face)] and flat caps, each a list of loops of spans (outer loop
+/// first; see span_of), sewn where their edges meet within `tolerance`.
+#[pyfunction]
+fn sew_solid(py: Python<'_>, faces: Vec<(PyRef<'_, Brep>, usize)>, caps: &Bound<'_, PyList>, tolerance: f64,
+             feature: &str) -> PyResult<Brep> {
+    use ::springrep::sew::{Piece, Span};
+    let mut pieces = Vec::new();
+    for (k, (b, f)) in faces.iter().enumerate() {
+        let face = b.b.face(b.face(*f)?);
+        let mut loops = Vec::new();
+        for l in &face.loops {
+            let mut spans = Vec::new();
+            for c in &b.b.lp(*l).coedges {
+                let co = b.b.coedge(*c);
+                let edge = b.b.edge(co.edge);
+                let Some(curve) = edge.curve.clone() else { continue };
+                let (t0, t1) = edge.range;
+                spans.push(if co.reversed { Span::new(curve, t1, t0) } else { Span::new(curve, t0, t1) });
+            }
+            loops.push(spans);
+        }
+        pieces.push(Piece::bounded(face.surface.clone(), loops, &format!("f{k}")));
+    }
+    for (k, cap) in caps.iter().enumerate() {
+        let mut loops = Vec::new();
+        for l in cap.cast::<PyList>()?.iter() {
+            loops.push(l.cast::<PyList>()?.iter().map(|sp| span_of(&sp)).collect::<PyResult<Vec<_>>>()?);
+        }
+        pieces.push(Piece::planar(loops, &format!("cap{k}")).map_err(err)?);
+    }
+    Ok(brep(py.detach(|| ::springrep::sew::sew(&pieces, tolerance, feature)).map_err(err)?))
 }
 
 /// Several breps in springrep's own binary encoding, kept apart (from_bytes gives them back in order).
@@ -1161,6 +1275,8 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(intersection, m)?,
         wrap_pyfunction!(union_all, m)?,
         wrap_pyfunction!(fillet_edges, m)?,
+        wrap_pyfunction!(fillet_radii, m)?,
+        wrap_pyfunction!(fillet_variable, m)?,
         wrap_pyfunction!(chamfer_edges, m)?,
         wrap_pyfunction!(chamfer_two, m)?,
         wrap_pyfunction!(chamfer_angle, m)?,
@@ -1181,6 +1297,9 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(delete_faces, m)?,
         wrap_pyfunction!(helix, m)?,
         wrap_pyfunction!(fill, m)?,
+        wrap_pyfunction!(read_step_parts, m)?,
+        wrap_pyfunction!(write_step_assembly, m)?,
+        wrap_pyfunction!(sew_solid, m)?,
     ] {
         m.add_function(f)?;
     }

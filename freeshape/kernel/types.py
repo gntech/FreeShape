@@ -88,6 +88,10 @@ SURFACE_CODE = {"plane": 0, "cylinder": 1, "cone": 2, "sphere": 3, "torus": 4, "
 CURVE_CODE = {"line": 0, "circle": 1, "ellipse": 2, "hyperbola": 3, "parabola": 4, "bezier": 5, "bspline": 6,
               "offset": 7, "other": 8}
 
+# STL import: more triangles than this make a solid too heavy to model with (simplify the mesh first). Backends read it
+# from here when they import, so it can be changed in one place.
+STL_MAX_TRIANGLES = 200_000
+
 # STL resolution: (largest distance from the true surface in mm, largest angle between neighbouring facets in °)
 STL_RESOLUTIONS = {"coarse": (0.2, 30.0), "medium": (0.05, 17.0), "fine": (0.01, 6.0)}
 

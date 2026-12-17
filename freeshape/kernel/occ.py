@@ -11,6 +11,7 @@ import math
 
 import numpy as np
 
+from . import types as _types
 from .types import (  # noqa: F401  (shared by every backend)
     KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
     MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
@@ -3389,7 +3390,6 @@ def import_brep(path):
     return sols if sols else [shp]
 
 
-STL_MAX_TRIANGLES = 200_000     # more than this makes a solid too heavy to model with: simplify the mesh first
 
 
 def import_stl(path, progress=None):
@@ -3412,9 +3412,10 @@ def import_stl(path, progress=None):
     if tri is None or tri.NbTriangles() == 0:
         raise KernelError(f"Could not read {os.path.basename(str(path))} as an STL file (or it has no triangles)")
     m = tri.NbTriangles()
-    if m > STL_MAX_TRIANGLES:
+    limit = _types.STL_MAX_TRIANGLES
+    if m > limit:
         raise KernelError(f"This mesh has {m:,} triangles — too many to turn into a solid (the limit is "
-                          f"{STL_MAX_TRIANGLES:,}). Simplify it first, e.g. Decimate in Blender or MeshLab.")
+                          f"{limit:,}). Simplify it first, e.g. Decimate in Blender or MeshLab.")
     pts = np.array([[q.X(), q.Y(), q.Z()] for q in (tri.Node(i) for i in range(1, tri.NbNodes() + 1))])
     tris = np.array([tri.Triangle(i).Get() for i in range(1, m + 1)], dtype=np.int64) - 1
     area2 = np.linalg.norm(np.cross(pts[tris[:, 1]] - pts[tris[:, 0]], pts[tris[:, 2]] - pts[tris[:, 0]]), axis=1)

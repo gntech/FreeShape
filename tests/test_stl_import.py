@@ -38,7 +38,7 @@ def _moved(tris, dx):
 
 def test_a_cube_mesh_becomes_a_six_faced_solid(tmp_path):
     (shape, name, colour, _), = K.import_stl(_write_ascii(tmp_path / "cube.stl", CUBE))
-    assert shape.ShapeType().name == "TopAbs_SOLID" and K.is_valid(shape)
+    assert K.shape_type(shape) == "solid" and K.is_valid(shape)
     assert len(K.faces(shape)) == 6                    # the triangle pairs merged back into flat faces
     assert K.volume(shape) == pytest.approx(1000.0)
     assert name == "cube" and colour is None
@@ -58,7 +58,7 @@ def test_separate_bodies_become_separate_parts(tmp_path):
 
 def test_an_open_mesh_comes_in_as_a_surface(tmp_path):
     (shape, *_), = K.import_stl(_write_ascii(tmp_path / "open.stl", CUBE[2:]))   # bottom missing
-    assert shape.ShapeType().name == "TopAbs_SHELL"
+    assert K.shape_type(shape) == "shell"
     assert len(K.faces(shape)) == 5
 
 
@@ -77,7 +77,7 @@ def test_bad_files_are_explained(tmp_path, monkeypatch):
     junk.write_text("this is not a mesh")
     with pytest.raises(K.KernelError, match="STL"):
         K.import_stl(str(junk))
-    monkeypatch.setattr(K.occ, "STL_MAX_TRIANGLES", 10)          # (read by the kernel's OpenCascade module)
+    monkeypatch.setattr("freeshape.kernel.types.STL_MAX_TRIANGLES", 10)     # (every backend reads it from there)
     with pytest.raises(K.KernelError, match="Simplify it first"):
         K.import_stl(_write_ascii(tmp_path / "cube.stl", CUBE))
 
