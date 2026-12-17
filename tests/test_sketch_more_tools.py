@@ -264,11 +264,9 @@ class _PartVP:
 
 
 def test_intersect_brings_in_a_section():
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeBox
-    from OCP.gp import gp_Pnt
     from freeshape.ui.sketcher import Sketcher
     from freeshape.ui.viewport import Pick
-    sphere = BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 0), 5.0).Shape()
+    sphere = K.sphere(5.0, (0, 0, 0))
     s = Sketcher(TOP, Sketch(), "f1", lambda *a: None)
     vp = _PartVP(sphere)
     fi = next(i for i, f in enumerate(K.faces(sphere)))
@@ -276,7 +274,7 @@ def test_intersect_brings_in_a_section():
     (circ,) = [e for e in s.sk.entities.values() if e["type"] == "circle"]
     assert abs(circ["r"] - 5) < 1e-6 and circ["construction"]
     assert s.sk.solve() and s.sk.status.get("dof") == 0       # fixed in place
-    box = BRepPrimAPI_MakeBox(gp_Pnt(-2, -3, -1), 4.0, 6.0, 2.0).Shape()
+    box = K.box(4.0, 6.0, 2.0, corner=(-2, -3, -1))
     s2 = Sketcher(TOP, Sketch(), "f1", lambda *a: None)
     assert s2._intersect_face(_PartVP(box), Pick("part", ("P1",))) == 4   # the box cut through: 4 lines
     above = Sketcher(K.Plane(np.array([0, 0, 50.0]), np.array([1.0, 0, 0]), np.array([0, 0, 1.0])), Sketch(),

@@ -7,7 +7,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np  # noqa: E402
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox  # noqa: E402
 
 from freeshape import kernel as K, sheetmetal as SM, nesting as N  # noqa: E402
 from freeshape.drawing import DIRECTIONS, DrawingDoc, export_dxf, _clip_to_circle  # noqa: E402
@@ -15,7 +14,7 @@ from freeshape.drawing import DIRECTIONS, DrawingDoc, export_dxf, _clip_to_circl
 
 def _part():
     """80 × 40 × 16 block with a counterbored hole and a plain hole, both on y = 20."""
-    s = K.cut(BRepPrimAPI_MakeBox(80, 40, 16).Shape(), K.cylinder((25, 20, -1), (0, 0, 1), 5, 18))
+    s = K.cut(K.box(80, 40, 16), K.cylinder((25, 20, -1), (0, 0, 1), 5, 18))
     s = K.cut(s, K.cylinder((25, 20, 10), (0, 0, 1), 9, 10))
     return K.cut(s, K.cylinder((60, 20, -1), (0, 0, 1), 4, 18))
 
@@ -122,7 +121,7 @@ def test_nest_spills_onto_more_sheets_and_refuses_oversize():
 
 # ------------------------------------------------------------------ parts list and balloons
 def _peg_board():
-    plate = K.cut(BRepPrimAPI_MakeBox(80, 40, 8).Shape(), K.cylinder((20, 20, -1), (0, 0, 1), 4, 10))
+    plate = K.cut(K.box(80, 40, 8), K.cylinder((20, 20, -1), (0, 0, 1), 4, 10))
     pegs = [K.cylinder((x, 20, -5), (0, 0, 1), 4, 30) for x in (20, 40, 60)]
     rows = [{"name": "Base plate", "qty": 1, "shapes": [plate]}, {"name": "Peg", "qty": 3, "shapes": pegs}]
     return K.compound([plate] + pegs), rows

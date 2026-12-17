@@ -15,17 +15,9 @@ from freeshape.ui.viewport import Pick  # noqa: E402
 
 
 def _shapes():
-    from OCP.BRep import BRep_Builder
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    from OCP.gp import gp_Pnt
-    from OCP.TopoDS import TopoDS_Compound
-    box = BRepPrimAPI_MakeBox(10, 10, 10).Shape()
-    both, b = TopoDS_Compound(), BRep_Builder()
-    b.MakeCompound(both)
-    for x in (100, 120):
-        b.Add(both, BRepPrimAPI_MakeBox(gp_Pnt(x, 0, 0), 5, 5, 5).Shape())
-    edge = BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 50), gp_Pnt(9, 0, 50)).Edge()
+    box = K.box(10, 10, 10)
+    both = K.compound([K.box(5, 5, 5, corner=(x, 0, 0)) for x in (100, 120)])
+    edge = K.segment_edge((0, 0, 50), (9, 0, 50))
     return {"solid": box, "compound": both, "surface": K.faces(box)[0], "curve": edge}
 
 

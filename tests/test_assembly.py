@@ -7,8 +7,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
-from OCP.gp import gp_Ax2, gp_Pnt, gp_Dir
 
 from freeshape import kernel as K
 from freeshape import assembly as A
@@ -16,12 +14,12 @@ from freeshape.features import Part
 
 
 def box(x, y, z, at=(0, 0, 0)):
-    b = BRepPrimAPI_MakeBox(gp_Pnt(*at), x, y, z).Shape()
+    b = K.box(x, y, z, corner=at)
     return b
 
 
 def cyl(r, h, at=(0, 0, 0)):
-    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(*at), gp_Dir(0, 0, 1)), r, h).Shape()
+    return K.cylinder(at, (0, 0, 1), r, h)
 
 
 def bar_with_holes(length, width=10, thick=5, r=3):

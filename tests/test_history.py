@@ -90,11 +90,10 @@ def test_versions_are_saved_in_the_file_and_restore_is_undoable(tmp_path):
 def test_imported_geometry_is_stored_once(tmp_path, monkeypatch):
     import base64
     monkeypatch.setattr(H, "BLOB_MIN", 100)
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     doc = Document()
     f = doc.make_feature("import")
     path = str(tmp_path / "b.brep")
-    K.export_brep([BRepPrimAPI_MakeBox(5, 5, 5).Shape()], path)
+    K.export_brep([K.box(5, 5, 5)], path)
     with open(path, "rb") as fh:
         f["params"].update(data=base64.b64encode(fh.read()).decode(), filename="b.brep")
     doc.add_feature(f)

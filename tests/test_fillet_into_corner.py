@@ -44,8 +44,7 @@ def _fillet_corner_edge(doc, pid, r):
 
 
 def _all_at_once(r_top, r_vert):
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    box = BRepPrimAPI_MakeBox(100, 60, 15).Shape()
+    box = K.box(100, 60, 15)
     return K.fillet_specs(box, [(_edge_at(box, [50, 0, 15]), r_top, None), (_edge_at(box, [100, 30, 15]), r_top, None),
                                 (_edge_at(box, [100, 0, 7.5]), r_vert, None)])
 
@@ -66,7 +65,7 @@ def test_smaller_radii_are_done_as_before():
     before = doc.state.parts[pid].shape
     _fillet_corner_edge(doc, pid, 1.0)
     assert not doc.errors
-    assert doc.state.blends[pid]["base"].IsSame(before)         # added on its own, not redone with Fillet 1
+    assert K.same(doc.state.blends[pid]["base"], before)         # added on its own, not redone with Fillet 1
 
 
 def test_editing_the_first_fillet_keeps_the_second_working():

@@ -18,17 +18,10 @@ from freeshape.ui.viewport import Pick  # noqa: E402
 # --------------------------------------------------------------------------- selection tools on a real shape
 
 def _filleted_box_with_holes():
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-    from OCP.gp import gp_Pnt, gp_Ax2, gp_Dir
-    box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, 30, 10).Shape()
-    mk = BRepFilletAPI_MakeFillet(box)
-    for e in K.edges(box):
-        if abs(K.edge_info(e)["c"][2] - 10) < 1e-6:
-            mk.Add(2.0, e)
-    sh = mk.Shape()
+    box = K.box(40, 30, 10, corner=(0, 0, 0))
+    sh = K.fillet(box, [e for e in K.edges(box) if abs(K.edge_info(e)["c"][2] - 10) < 1e-6], 2.0)
     for x, y, r in ((10, 10, 3), (30, 10, 3), (20, 22, 2)):
-        sh = K.cut(sh, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, -1), gp_Dir(0, 0, 1)), r, 20).Shape())
+        sh = K.cut(sh, K.cylinder((x, y, -1), (0, 0, 1), r, 20))
     return sh
 
 

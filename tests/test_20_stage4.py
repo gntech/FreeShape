@@ -6,7 +6,6 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np  # noqa: E402
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox  # noqa: E402
 
 from freeshape import kernel as K, features as F, sheetmetal as SM  # noqa: E402
 from freeshape.document import Document  # noqa: E402
@@ -180,7 +179,7 @@ def test_tab_grows_the_panel_and_takes_a_flange():
 
 
 def test_convert_a_plate_keeps_holes_and_refuses_non_plates():
-    plate = K.cut(BRepPrimAPI_MakeBox(80, 50, 3).Shape(), K.cylinder((40, 25, -1), (0, 0, 1), 6, 6))
+    plate = K.cut(K.box(80, 50, 3), K.cylinder((40, 25, -1), (0, 0, 1), 6, 6))
     top = max((f for f in K.faces(plate) if K.planar_face_plane(f) is not None),
               key=lambda f: K.face_info(f)["c"][2])
     shape, m = SM.convert_plate(plate, top, 2.0, KF)
@@ -188,10 +187,10 @@ def test_convert_a_plate_keeps_holes_and_refuses_non_plates():
     shape, m = SM.add_flange(shape, m, m.panels[0], *m.panel_edges(m.panels[0])[0], length=20, angle=90)
     flat = SM.flat_pattern(shape, m).face
     assert any(abs(K.edge_info(e).get("r", 0) - 6) < 1e-6 for e in K.edges(flat))      # the hole comes along
-    step = K.cut(BRepPrimAPI_MakeBox(80, 50, 10).Shape(), BRepPrimAPI_MakeBox(10, 10, 20).Shape())
+    step = K.cut(K.box(80, 50, 10), K.box(10, 10, 20))
     stop = max((f for f in K.faces(step) if K.planar_face_plane(f) is not None), key=lambda f: K.face_info(f)["c"][2])
     try:
-        SM.convert_plate(K.fuse(step, BRepPrimAPI_MakeBox(5, 5, 30).Shape()), stop, 2.0, KF)
+        SM.convert_plate(K.fuse(step, K.box(5, 5, 30)), stop, 2.0, KF)
         assert False
     except K.KernelError:
         pass

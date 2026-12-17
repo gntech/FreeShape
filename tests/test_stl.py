@@ -3,6 +3,7 @@ import os
 import struct
 import sys
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -19,11 +20,12 @@ def test_stl_is_binary_and_reads_back(tmp_path):
     (n,) = struct.unpack("<I", raw[80:84])
     assert n > 0 and len(raw) == 84 + 50 * n               # binary layout: 80-byte header, count, 50 bytes a facet
     assert not raw[:5].lower().startswith(b"solid") or b"facet normal" not in raw[:400]
-    from OCP.StlAPI import StlAPI_Reader
-    from OCP.TopoDS import TopoDS_Shape
-    back = TopoDS_Shape()
-    assert StlAPI_Reader().Read(back, path)
-    assert len(K.faces(back)) == n
+    facets = np.frombuffer(raw[84:], np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")]))
+    assert len(facets) == n                                 # read back: n whole facets …
+    v = facets["v"].astype(float)
+    area = np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1) / 2
+    assert (area > 0).all()                                 # … none of them flat
+    assert area.sum() == pytest.approx(K.mass_props(shape)["area"], rel=0.01)   # … and they cover the part
 
 
 def test_stl_resolution_changes_the_triangle_count(tmp_path):

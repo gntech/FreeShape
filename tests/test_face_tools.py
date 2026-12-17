@@ -59,11 +59,7 @@ def _run(doc, ftype, **params):
 
 
 def _volume(shape):
-    from OCP.GProp import GProp_GProps
-    from OCP.BRepGProp import BRepGProp
-    g = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, g)
-    return g.Mass()
+    return K.volume(shape)
 
 
 def test_move_face_grows_and_shrinks_the_block():
@@ -113,12 +109,8 @@ def test_delete_face_needs_a_selection():
 
 
 def _bbox(shape):
-    from OCP.Bnd import Bnd_Box
-    from OCP.BRepBndLib import BRepBndLib
-    b = Bnd_Box()
-    BRepBndLib.Add_s(shape, b)
-    return (b.CornerMin().X(), b.CornerMin().Y(), b.CornerMin().Z(),
-            b.CornerMax().X(), b.CornerMax().Y(), b.CornerMax().Z())
+    lo, hi = K.bbox(shape)
+    return (*map(float, lo), *map(float, hi))
 
 
 def test_offset_surface_flat_and_curved():

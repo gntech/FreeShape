@@ -141,7 +141,7 @@ def test_clicks_land_on_the_parts_before_it_wherever_the_slider_is():
     for v in (0, 50, 100):
         d.preview_slider.slider.setValue(v)
         app.processEvents()
-        assert vp.part_shapes[pid].IsSame(d.base_state.parts[pid].shape)
+        assert K.same(vp.part_shapes[pid], d.base_state.parts[pid].shape)
     faces = K.faces(d.base_state.parts[pid].shape)
     top = max(range(len(faces)), key=lambda i: K.face_info(faces[i])["c"][2])
     d.handle_pick(Pick("face", (pid, top)))

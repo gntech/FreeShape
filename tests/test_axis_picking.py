@@ -1,5 +1,6 @@
 """Issue #67: an axis can be a round face or a mate connector; a new circular pattern asks for its axis; Translate by
 line takes two points."""
+import math
 import os
 import sys
 
@@ -47,15 +48,13 @@ def _min_x(doc):
 
 
 def test_round_faces_have_an_axis_and_flat_ones_and_spheres_do_not():
-    from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere,
-                                 BRepPrimAPI_MakeTorus)
-
     def axes(shape):
         return [a for a in map(K.face_axis, K.faces(shape)) if a is not None]
-    for shape in (BRepPrimAPI_MakeCone(5, 2, 8).Shape(), BRepPrimAPI_MakeTorus(10, 2).Shape()):
+    for shape in (K.cone((0, 0, 0), (0, 0, 1), 5, 2, 8),
+                  K.revolve_shape(K.circle_face((10, 0, 0), (0, 1, 0), (1, 0, 0), 2), (0, 0, 0), (0, 0, 1), 2 * math.pi)):
         (_p, d), = axes(shape)
         assert np.allclose(np.abs(d), (0, 0, 1))
-    assert axes(BRepPrimAPI_MakeBox(1, 2, 3).Shape()) == [] and axes(BRepPrimAPI_MakeSphere(3).Shape()) == []
+    assert axes(K.box(1, 2, 3)) == [] and axes(K.sphere(3, (0, 0, 0))) == []
 
 
 def test_circular_pattern_about_a_round_face():

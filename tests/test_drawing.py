@@ -7,14 +7,13 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox  # noqa: E402
 
 from freeshape import kernel as K  # noqa: E402
 from freeshape.drawing import DIRECTIONS, DrawingDoc, export_dxf  # noqa: E402
 
 
 def plate(length=60.0, depth=40.0, height=10.0, hole_r=4.0):
-    box = BRepPrimAPI_MakeBox(length, depth, height).Shape()
+    box = K.box(length, depth, height)
     return K.cut(box, K.cylinder((15, 20, -1), (0, 0, 1), hole_r, height + 2))
 
 

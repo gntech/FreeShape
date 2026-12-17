@@ -37,11 +37,17 @@ def test_thread_depth_for_each_angle():
         raise AssertionError(f"angle {bad} accepted")
 
 
+def _rod(rmaj, angle, starts):
+    """A rod of radius rmaj, 6 long up +Z, threaded with pitch 1 over its whole length: the threaded rod alone."""
+    return K.external_thread(K.cylinder((0, 0, 0), (0, 0, 1), rmaj, 6.0), (0, 0, 0), (0, 0, 1), rmaj, 1.0, 0.0, 6.0,
+                             angle=angle, starts=starts)
+
+
 def test_angle_and_starts_give_the_exact_volume():
     for angle, starts in ((90, 1), (55, 1), (60, 2)):
         rmaj = 3.0
         rmin = rmaj - K.thread_depth(1.0, angle)
-        rod = K.occ._build_threaded_rod(rmin, rmaj, 1.0, 0.0, 6.0, False, angle, starts)
+        rod = _rod(rmaj, angle, starts)
         assert K.is_valid(rod) and len(K.solids(rod)) == 1
         _close(K.volume(rod), rod_volume(rmin, rmaj, 1.0, 6.0))
 
@@ -50,7 +56,7 @@ def test_two_starts_repeat_every_half_turn():
     """A two-start thread looks the same turned 180° about its axis; a single-start one doesn't."""
     rmin = 3.0 - K.THREAD_H
     for starts, same in ((2, True), (1, False)):
-        rod = K.occ._build_threaded_rod(rmin, 3.0, 1.0, 0.0, 6.0, False, 60, starts)
+        rod = _rod(3.0, 60, starts)
         turned = K.rotate(rod, (0, 0, 0), (0, 0, 1), 180)
         overlap = K.volume(K.common(rod, turned)) / K.volume(rod)
         assert (overlap > 0.9999) == same, (starts, overlap)
@@ -156,9 +162,7 @@ def test_lead_in_on_a_shaft_starts_at_the_minor_diameter():
     out = doc.state.parts[pid].shape
     assert K.is_valid(out)
     # a thin slice at the very top: nothing reaches beyond the minor diameter (plus a hair)
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
-    from OCP.gp import gp_Ax2, gp_Pnt, gp_Dir
-    slab = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 11.98), gp_Dir(0, 0, 1)), 10, 0.02).Shape()
+    slab = K.cylinder((0, 0, 11.98), (0, 0, 1), 10, 0.02)
     pts = [q for e in K.edges(K.common(out, slab)) for q in K.discretize_edge(e, 0.01)]
     reach = max(math.hypot(q[0], q[1]) for q in pts)
     rmin = 3.0 - K.THREAD_H * 1.0

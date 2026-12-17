@@ -57,17 +57,12 @@ def _window(doc):
 
 
 def test_small_circle_is_drawn_round_on_a_big_part():
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.gp import gp_Ax2, gp_Pnt, gp_Dir
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.GeomAbs import GeomAbs_Circle
-    outer = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 22, 12).Shape()
-    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -1), gp_Dir(0, 0, 1)), 2.5, 14).Shape()
-    shape = BRepAlgoAPI_Cut(outer, hole).Shape()
+    outer = K.cylinder((0, 0, 0), (0, 0, 1), 22, 12)
+    hole = K.cylinder((0, 0, -1), (0, 0, 1), 2.5, 14)
+    shape = K.cut(outer, hole)
     m = K.tessellate(shape)
     small = [len(m.edge_polys[i]) - 1 for i, e in enumerate(K.edges(shape))
-             if BRepAdaptor_Curve(e).GetType() == GeomAbs_Circle and BRepAdaptor_Curve(e).Circle().Radius() < 3]
+             if K.curve_type(e) == "circle" and K.edge_info(e)["r"] < 3]
     assert small and min(small) >= 40, small          # was 14: a visible polygon
 
 

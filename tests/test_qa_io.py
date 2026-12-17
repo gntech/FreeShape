@@ -6,11 +6,10 @@ import sys
 import ezdxf
 import numpy as np
 import pytest
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from freeshape import script as S
+from freeshape import kernel as K, script as S
 from freeshape.document import Document
 from freeshape.drawing import DIRECTIONS, DrawingDoc, export_dxf, _export_dxf_r12
 
@@ -58,7 +57,7 @@ def test_variable_name_cannot_inject(tmp_path):
 
 # ------------------------------------------------------------------------------------------ drawings
 def _drawing():
-    shape = BRepPrimAPI_MakeBox(60.0, 40.0, 10.0).Shape()
+    shape = K.box(60.0, 40.0, 10.0)
     g = DrawingDoc()
     g.source = {"kind": "studio"}
     g.resolver = lambda s: shape

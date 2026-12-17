@@ -37,9 +37,10 @@ def _top(shape):
 
 
 def _box(nurbs=False):
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    box = BRepPrimAPI_MakeBox(40, 30, 10).Shape()
+    box = K.box(40, 30, 10)
     if nurbs:                         # every face a freeform surface (no plane to compare by)
+        if K.BACKEND != "occ":
+            pytest.skip("converting a shape's faces to NURBS is OpenCascade's own")
         from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
         box = BRepBuilderAPI_NurbsConvert(box, True).Shape()
     return box
@@ -91,7 +92,7 @@ def _pid(w):
 
 def _picks_the_part_before(w, vp, pid):
     """Do clicks land on the part as it was before the open feature (what the view shows solid)?"""
-    return vp.part_shapes[pid].IsSame(w.dialog.base_state.parts[pid].shape)
+    return K.same(vp.part_shapes[pid], w.dialog.base_state.parts[pid].shape)
 
 
 def _shows_it_made(vp, pid):
@@ -155,7 +156,7 @@ def test_two_edges_then_the_face_gives_all_four_and_a_second_click_takes_the_fac
     d = w.dialog
     d._set(SIZE[ftype], R)
     for e in [e for e in K.edges(K.faces(shape)[_top(shape)]) if abs(K.edge_info(e)["c"][0] - 20) < 1e-6]:
-        d.handle_pick(Pick("edge", (pid, next(i for i, x in enumerate(K.edges(shape)) if x.IsSame(e)))))
+        d.handle_pick(Pick("edge", (pid, next(i for i, x in enumerate(K.edges(shape)) if K.same(x, e)))))
     app.processEvents()
     assert _picked(w) == 2
     _click_top(app, w, vp, made=True)              # (the top, those two edges rounded over it)
@@ -220,13 +221,9 @@ def _frame_and_island():
 
 
 def _imported_frame_and_island():
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    from OCP.gp import gp_Pnt
-    groove = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(5, 5, 5), gp_Pnt(35, 25, 11)).Shape(),
-                             BRepPrimAPI_MakeBox(gp_Pnt(12, 10, 4), gp_Pnt(28, 20, 12)).Shape()).Shape()
+    groove = K.cut(K.box_between((5, 5, 5), (35, 25, 11)), K.box_between((12, 10, 4), (28, 20, 12)))
     doc = Document()
-    _imported(doc, BRepAlgoAPI_Cut(_box(), groove).Shape())
+    _imported(doc, K.cut(_box(), groove))
     return doc
 
 
@@ -366,7 +363,7 @@ def test_editing_an_extrude_picks_the_part_before_it(op):
     _click_top(app, w, vp, made=True)
     shown = vp.part_shapes[pid]
     before = w.dialog.base_state.parts[pid].shape
-    assert shown.IsSame(before)
+    assert K.same(shown, before)
     top = K.faces(shown)[_top(shown)]
     assert abs(K.face_info(top)["area"] - 40 * 30) < 1e-6               # the whole top: no hole in it yet
     w.cancel_dialog()
@@ -387,7 +384,7 @@ def test_every_feature_dialog_picks_the_parts_before_it(ftype):
     base = d.base_state.parts
     shown = {pid for pid in base if pid not in w.doc.hidden_parts}
     assert set(vp.part_shapes) == shown
-    assert all(vp.part_shapes[pid].IsSame(base[pid].shape) for pid in shown)
+    assert all(K.same(vp.part_shapes[pid], base[pid].shape) for pid in shown)
     assert {pid for pid, _m, _c in vp.preview} <= vp.see_through
     w.cancel_dialog()
     assert not vp.preview and not vp.see_through

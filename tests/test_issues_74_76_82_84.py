@@ -91,11 +91,10 @@ def test_p_hides_your_planes_too():
 
 
 def test_fillet_without_tangent_propagation():
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    box = BRepPrimAPI_MakeBox(40, 30, 20).Shape()
+    box = K.box(40, 30, 20)
 
     def edge_at(shape, pt):
-        return min(K.edges(shape), key=lambda e: K.occ._dist_point_shape(pt, e))
+        return min(K.edges(shape), key=lambda e: K.point_distance(pt, e))
     b1 = K.fillet(box, [edge_at(box, (40, 30, 10))], 5)     # a round corner the top edge runs into
     top = edge_at(b1, (20, 30, 20))
     full = K.fillet(b1, [top], 2)

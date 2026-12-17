@@ -8,7 +8,6 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox  # noqa: E402
 
 from freeshape import kernel as K, features as F  # noqa: E402
 from freeshape.document import Document  # noqa: E402
@@ -20,7 +19,7 @@ RIGHT, FRONT = {"kind": "std", "name": "Right"}, {"kind": "std", "name": "Front"
 
 def _cube():
     st = ModelState()
-    pid = st.new_part(BRepPrimAPI_MakeBox(K.occ._pnt((-10, -10, -10)), 20, 20, 20).Shape(), "F0").id
+    pid = st.new_part(K.box(20, 20, 20, corner=(-10, -10, -10)), "F0").id
     return st, pid
 
 
@@ -67,7 +66,7 @@ def test_old_single_plane_splits_still_work():
 def _doc_with_cube(tmp):
     doc = Document()
     path = os.path.join(tmp, "c.brep")
-    K.export_brep([BRepPrimAPI_MakeBox(K.occ._pnt((-10, -10, -10)), 20, 20, 20).Shape()], path)
+    K.export_brep([K.box(20, 20, 20, corner=(-10, -10, -10))], path)
     im = doc.make_feature("import")
     with open(path, "rb") as fh:
         im["params"].update(data=base64.b64encode(fh.read()).decode(), filename="c.brep")

@@ -29,16 +29,10 @@ def _import(doc, shape, name="shape.brep"):
 
 def _open_box_doc():
     """A 20 x 20 x 10 box made as a surface with its top open (Extrude ▸ Surface of a square, plus a bottom)."""
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
-    box = BRepPrimAPI_MakeBox(20, 20, 10).Shape()
-    sew = BRepBuilderAPI_Sewing(1e-4)
-    for f in K.faces(box):
-        if abs(K.face_info(f)["c"][2] - 10) > 1e-6:
-            sew.Add(f)
-    sew.Perform()
+    box = K.box(20, 20, 10)
     doc = Document()
-    _import(doc, sew.SewedShape(), "open_box.brep")
+    _import(doc, K.sew_faces([f for f in K.faces(box) if abs(K.face_info(f)["c"][2] - 10) > 1e-6]),
+            "open_box.brep")
     return doc
 
 
@@ -66,11 +60,9 @@ def test_fill_closes_the_top_of_an_open_box():
 
 
 def test_fill_through_a_guide_point():
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-    from OCP.gp import gp_Pnt
     from freeshape.more_features import fill_face
     sq = [(0, 0, 10), (20, 0, 10), (20, 20, 10), (0, 20, 10)]
-    rim = [(BRepBuilderAPI_MakeEdge(gp_Pnt(*sq[i]), gp_Pnt(*sq[(i + 1) % 4])).Edge(), None) for i in range(4)]
+    rim = [(K.segment_edge(sq[i], sq[(i + 1) % 4]), None) for i in range(4)]
     face = fill_face(rim, "position", [(10, 10, 14)])
     assert K.bbox(face)[1][2] == pytest.approx(14, abs=0.05)
 
@@ -101,11 +93,9 @@ def test_fill_added_to_the_surface_closes_the_box_into_one_body():
 
 
 def test_tangent_fill_bulges_to_meet_a_curved_surface_smoothly():
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeBox
-    from OCP.gp import gp_Pnt
     from freeshape.more_features import fill_face
-    shell = K.cut(K.faces(BRepPrimAPI_MakeSphere(10).Shape())[0],
-                  BRepPrimAPI_MakeBox(gp_Pnt(-20, -20, 7), 40, 40, 20).Shape())
+    shell = K.cut(K.faces(K.sphere(10, (0, 0, 0)))[0],
+                  K.box(40, 40, 20, corner=(-20, -20, 7)))
     rim = [e for e in K.edges(shell) if abs(K.edge_info(e)["c"][2] - 7) < 1e-6]      # the cut's circle
     flat = fill_face([(e, K.faces_at_edge(shell, e)[0]) for e in rim], "position")
     smooth = fill_face([(e, K.faces_at_edge(shell, e)[0]) for e in rim], "tangent")
@@ -138,9 +128,7 @@ def test_fill_over_a_sketch_circle():
 
 def _points_doc(pts, tolerance=0.1):
     """A part made of loose vertices (stands in for an imported mesh's points), and a Constrained surface on it."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.gp import gp_Pnt
-    cloud = K.make_compound([BRepBuilderAPI_MakeVertex(gp_Pnt(*q)).Vertex() for q in pts])
+    cloud = K.compound([K.vertex_at(q) for q in pts])
     doc = Document()
     _import(doc, cloud, "pts.brep")
     pid = next(iter(doc.state.parts))
@@ -155,11 +143,7 @@ def test_constrained_surface_fits_points_on_a_curved_surface():
     doc, cs, pid = _points_doc(pts)
     assert not doc.errors, doc.errors
     surf = [p for q, p in doc.state.parts.items() if q != pid][0]
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.gp import gp_Pnt
-    worst = max(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*q)).Vertex(), surf.shape).Value()
-                for q in pts)
+    worst = max(K.point_distance(q, surf.shape) for q in pts)
     assert worst < 0.1
     lo, hi = K.bbox(surf.shape)
     assert lo[0] == pytest.approx(-10, abs=1.5) and hi[0] == pytest.approx(10, abs=1.5)   # (a rectangle in u, v)

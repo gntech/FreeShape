@@ -6,9 +6,6 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import numpy as np
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-from OCP.gp import gp_Pnt
-
 from freeshape import kernel as K
 from freeshape import features as F
 from freeshape.document import Document
@@ -30,11 +27,11 @@ def _close(got, exp, rel=1e-4):
 def test_tapped_through_and_blind():
     for size, L in (("M3", 12.0), ("M4", 12.0), ("M8", 9.0)):
         D = float(size[1:]); P = K.ISO_PITCH[size]; rmaj = D / 2; rmin = rmaj - K.THREAD_H * P
-        blk = BRepPrimAPI_MakeBox(gp_Pnt(-2 * D, -2 * D, 0), 4 * D, 4 * D, L).Shape()
+        blk = K.box(4 * D, 4 * D, L, corner=(-2 * D, -2 * D, 0))
         nut = K.cut_internal_thread(blk, (0, 0, 0), (0, 0, 1), D, P, 0, L)
         assert K.is_valid(nut) and len(K.solids(nut)) == 1
         _close(K.volume(blk) - K.volume(nut), rod_volume(rmin, rmaj, P, L))
-    blk = BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, 0), 20, 20, 12).Shape()
+    blk = K.box(20, 20, 12, corner=(-10, -10, 0))
     nut = K.cut_internal_thread(blk, (0, 0, 12), (0, 0, -1), 6, 1.0, 0, 9, extend=(True, False))
     _close(K.volume(blk) - K.volume(nut), rod_volume(3 - K.THREAD_H, 3, 1.0, 9))
     return "through and blind tapped holes exact"
@@ -43,7 +40,7 @@ def test_tapped_through_and_blind():
 def test_bolt():
     D, P, Lt = 6.0, 1.0, 12.0
     rmaj = D / 2; rmin = rmaj - K.THREAD_H * P
-    bolt = K.fuse(K.occ._local_cylinder(rmaj, 0, Lt + 2), K.occ._local_cylinder(5.0, Lt + 2, Lt + 6))
+    bolt = K.fuse(K.cylinder((0, 0, 0), (0, 0, 1), rmaj, Lt + 2), K.cylinder((0, 0, Lt + 2), (0, 0, 1), 5.0, 4))
     out = K.external_thread(bolt, (0, 0, 0), (0, 0, 1), rmaj, P, 0, Lt)
     assert K.is_valid(out) and len(K.solids(out)) == 1
     _close(K.volume(out), K.volume(bolt) - math.pi * rmaj ** 2 * Lt + rod_volume(rmin, rmaj, P, Lt))
@@ -51,7 +48,7 @@ def test_bolt():
 
 
 def test_left_hand_and_clearance():
-    blk = BRepPrimAPI_MakeBox(gp_Pnt(-8, -8, 0), 16, 16, 10).Shape()
+    blk = K.box(16, 16, 10, corner=(-8, -8, 0))
     rh = K.cut_internal_thread(blk, (0, 0, 0), (0, 0, 1), 6, 1.0, 0, 10)
     lh = K.cut_internal_thread(blk, (0, 0, 0), (0, 0, 1), 6, 1.0, 0, 10, left=True)
     loose = K.cut_internal_thread(blk, (0, 0, 0), (0, 0, 1), 6, 1.0, 0, 10, clearance=0.15)
@@ -104,10 +101,8 @@ if __name__ == "__main__":
 
 def test_thread_whole_length_of_plain_rod():
     """Threading the whole face of a plain rod (nothing else left of the part) used to fail."""
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
-    from OCP.gp import gp_Ax2, gp_Pnt, gp_Dir
     import numpy as np
     from freeshape import kernel as K
-    rod = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), 3, 20).Shape()
+    rod = K.cylinder((0, 0, 0), (0, 1, 0), 3, 20)
     out = K.external_thread(rod, np.zeros(3), np.array([0, 1.0, 0]), 3.0, 1.0, 0.0, 20.0)
     assert K.is_valid(out) and 400 < K.volume(out) < 0.85 * K.volume(rod)

@@ -17,13 +17,10 @@ from freeshape.ui.camera import Camera, STANDARD_VIEWS, basis  # noqa: E402
 
 
 def test_edge_classes_tangent_and_boundary():
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    box = BRepPrimAPI_MakeBox(20, 10, 5).Shape()
-    mk = BRepFilletAPI_MakeFillet(box)
-    mk.Add(2.0, K.edges(box)[0])
-    cls = K.edge_classes(mk.Shape())
-    assert len(cls) == len(K.edges(mk.Shape()))
+    box = K.box(20, 10, 5)
+    rounded = K.fillet(box, [K.edges(box)[0]], 2.0)
+    cls = K.edge_classes(rounded)
+    assert len(cls) == len(K.edges(rounded))
     assert cls.count("tangent") == 2 and "boundary" not in cls       # the fillet's two edges meet smoothly
     assert K.edge_classes(K.faces(box)[0]) == ["boundary"] * 4      # a lone face: all its edges are open
 

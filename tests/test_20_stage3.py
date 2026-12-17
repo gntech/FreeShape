@@ -6,7 +6,6 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np  # noqa: E402
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox  # noqa: E402
 
 from freeshape import kernel as K, assembly as A, stdparts as SP  # noqa: E402
 from freeshape.features import Part  # noqa: E402
@@ -61,7 +60,7 @@ def test_standard_parts_in_an_assembly_save_and_bom(tmp_path):
 
 # ------------------------------------------------------------------ exploded view
 def _bolted_plate():
-    plate = K.cut(BRepPrimAPI_MakeBox(60, 40, 8).Shape(), K.cylinder((30, 20, -1), (0, 0, 1), 3.2, 10))
+    plate = K.cut(K.box(60, 40, 8), K.cylinder((30, 20, -1), (0, 0, 1), 3.2, 10))
     a = A.AssemblyDoc()
     a.resolver = lambda src: Part("x", "Plate", plate, (0.6, 0.7, 0.8), None)
     p = a.insert({"kind": "studio", "uid": "u", "part": "plate"}, T(0, 0, 0), checkpoint=False)
@@ -95,7 +94,7 @@ def test_auto_explode_lifts_parts_off_the_plate_they_sit_on():
     """Gears side by side on a wide plate, on fixed shafts: each lifts straight up, clear of its shaft — not out
     sideways because it sits nearer the plate's end than its top — and gears side by side lift together rather
     than in a staircase, even meshing ones whose outlines overlap."""
-    lib = {"plate": BRepPrimAPI_MakeBox(150, 100, 6).Shape(), "shaft": K.cylinder((0, 0, -6), (0, 0, 1), 4, 26),
+    lib = {"plate": K.box(150, 100, 6), "shaft": K.cylinder((0, 0, -6), (0, 0, 1), 4, 26),
            "gear": K.cylinder((0, 0, 0), (0, 0, 1), 15, 8)}
     a = A.AssemblyDoc()
     a.resolver = lambda src: Part("x", src["part"], lib[src["part"]], (0.7, 0.7, 0.7), None)
@@ -119,8 +118,8 @@ def test_auto_explode_lifts_parts_off_the_plate_they_sit_on():
 
 # ------------------------------------------------------------------ relations
 def _gearbox():
-    lib = {"base": BRepPrimAPI_MakeBox(200, 80, 5).Shape(), "g20": K.cylinder((0, 0, 0), (0, 0, 1), 20, 8),
-           "g40": K.cylinder((0, 0, 0), (0, 0, 1), 40, 8), "rack": BRepPrimAPI_MakeBox(120, 10, 8).Shape()}
+    lib = {"base": K.box(200, 80, 5), "g20": K.cylinder((0, 0, 0), (0, 0, 1), 20, 8),
+           "g40": K.cylinder((0, 0, 0), (0, 0, 1), 40, 8), "rack": K.box(120, 10, 8)}
     a = A.AssemblyDoc()
     a.resolver = lambda src: Part("x", src["part"], lib[src["part"]], (0.7, 0.7, 0.7), None)
     b = a.insert({"kind": "studio", "uid": "u", "part": "base"}, T(0, 0, 0), checkpoint=False)
@@ -186,7 +185,7 @@ def test_relation_type_checks():
 
 # ------------------------------------------------------------------ patterns
 def test_instance_patterns_follow_their_seed_and_edit(tmp_path):
-    lib = {"base": BRepPrimAPI_MakeBox(100, 100, 5).Shape(), "nut": K.cylinder((0, 0, 0), (0, 0, 1), 6, 10)}
+    lib = {"base": K.box(100, 100, 5), "nut": K.cylinder((0, 0, 0), (0, 0, 1), 6, 10)}
     c = A.AssemblyDoc()
     c.resolver = lambda src: Part("x", src["part"], lib[src["part"]], (0.7, 0.7, 0.7), None)
     c.insert({"kind": "studio", "uid": "u", "part": "base"}, T(0, 0, 0), checkpoint=False)

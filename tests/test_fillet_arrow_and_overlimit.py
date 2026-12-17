@@ -41,8 +41,6 @@ def _set_radius(app, d, r):
 def test_the_arrow_sits_on_the_round_and_points_into_the_corner():
     """As Onshape's: its tip is on the middle of the round and it points into the corner the round cuts away, so
     dragging it in makes the radius bigger."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     app, w, vp, d, shape, edge = _fillet_dialog_on_top_edge()
     (arrow,) = vp.manipulators
     r = float(d.feature["params"]["radius"])
@@ -52,7 +50,7 @@ def test_the_arrow_sits_on_the_round_and_points_into_the_corner():
     assert inward[2] < -0.5                                         # a top edge: down into the part
     tip = mid + inward * arrow["value"]
     rounded = K.fillet(shape, [edge], r)
-    gap = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(K.occ._pnt(tip)).Vertex(), rounded).Value()
+    gap = K.point_distance(tip, rounded)
     assert gap < 1e-3                                               # the tip is on the round
     k = arrow["value"] / r
     arrow["on_drag"](4.0 * k)                                       # dragged further in …

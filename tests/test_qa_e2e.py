@@ -8,9 +8,6 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-from OCP.gp import gp_Pnt
-from OCP.TopAbs import TopAbs_IN
 
 from freeshape import features as F, kernel as K, variables as V
 from freeshape.document import Document
@@ -20,8 +17,7 @@ H, DEPTH, R = 40.0, 15.0, 6.0
 
 
 def _inside(shape, x, y, z):
-    c = BRepClass3d_SolidClassifier(shape, gp_Pnt(x, y, z), 1e-6)
-    return c.State() == TopAbs_IN
+    return K.point_in_solid(shape, (x, y, z))
 
 
 def _model(width_expr="#w"):

@@ -143,8 +143,7 @@ def test_brep_round_trip_and_import_feature(tmp_path):
 
 # ------------------------------------------------------------------ hover outline, count, auto colour
 def test_faces_know_their_edges():
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    m = K.tessellate(BRepPrimAPI_MakeBox(10, 20, 30).Shape())
+    m = K.tessellate(K.box(10, 20, 30))
     assert [len(x) for x in m.face_edges] == [4] * 6
 
 
