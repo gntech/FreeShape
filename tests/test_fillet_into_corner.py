@@ -70,9 +70,6 @@ def test_a_fillet_into_a_rounded_corner_works_at_or_above_the_earlier_radius(r):
     assert [f["type"] for f in doc.features[-2:]] == ["fillet", "fillet"]               # two features still
 
 
-@pytest.mark.xfail(K.BACKEND == "springrep", strict=True,
-                   reason="springrep refuses a blend whose edge ends where more than one other face meets it, so "
-                          "Fillet 2 is redone together with Fillet 1 instead of going on by itself")
 def test_smaller_radii_are_done_as_before():
     doc, pid, _f1 = _box_with_top_fillet(2.0)
     before = doc.state.parts[pid].shape

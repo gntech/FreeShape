@@ -137,9 +137,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "springrep"
-version = "2.3.1"
+version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cca9cab085bb8d8660e4731137f560c4ffa330f0c999cc74f41e87b1c0c67b75"
+checksum = "64d5ecab35fee0b223fc9441e72ef22a93d889ad7ee0d0dc433b82ef0338ed17"
 
 [[package]]
 name = "springrep-py"
