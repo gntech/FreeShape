@@ -58,11 +58,13 @@ def _k(fn):
 class Body:
     """A springrep arena. made: for a sheet swept from sketch curves, how it was made (plane, (u, v) segments,
     sweep vector), so a split can cut with the solid on one side of it. pieces: for solids put together side by
-    side (a compound), the solids as they were, so taking it apart gives the same ones back."""
-    __slots__ = ("b", "made", "pieces")
+    side (a compound), the solids as they were, so taking it apart gives the same ones back. glue: for glued
+    solids (glue_solids), the faces where they touch, each (face, face, [(edge, edge), ...]): one face of each
+    solid, the two counted once as the shared face they stand for."""
+    __slots__ = ("b", "made", "pieces", "glue")
 
-    def __init__(self, b, made=None, pieces=None):
-        self.b, self.made, self.pieces = b, made, pieces
+    def __init__(self, b, made=None, pieces=None, glue=None):
+        self.b, self.made, self.pieces, self.glue = b, made, pieces, glue
 
     def __repr__(self):
         return f"<springrep Body {self.b!r}>"
@@ -1007,7 +1009,17 @@ def _fused(b):
 
 
 @_k
+def _each_glued(a, b, op):
+    """op(solid, b) for each solid of a glued body, gathered again (unglued: the caller glues them once more).
+    springrep's booleans take solids that lie on each other's faces one at a time."""
+    outs = [op(x, b) for x in a.pieces]
+    kept = [o for o in outs if solids(o)]
+    return compound(kept) if kept else outs[0]
+
+
 def cut(a, b, check=False, volume_check=False):
+    if isinstance(a, Body) and a.glue:
+        return _each_glued(a, b, cut)
     flat = _region_op(a, b, "cut")
     if flat is not None:
         return flat
@@ -1018,6 +1030,8 @@ def cut(a, b, check=False, volume_check=False):
 
 @_k
 def common(a, b, check=False, volume_check=False):
+    if isinstance(a, Body) and a.glue:
+        return _each_glued(a, b, common)
     flat = _region_op(a, b, "intersect")
     if flat is not None:
         return flat
@@ -1266,6 +1280,57 @@ def compound(shapes):
         b = b.joined(o.b)
     pieces = [x for sh in shapes for x in solids(sh)]
     return Body(b, pieces=pieces if all(len(x.b.solid_ids()) == 1 for x in pieces) else None)
+
+
+def glue_solids(shapes, tolerance: float = 0.0):
+    """The solids as one compound whose touching faces are shared: where two solids lie on each other the faces
+    are cut so the touching patch is a face of both, with the same edges and vertices, and counted once. The
+    solids stay separate. springrep glues only faces that really touch, and refuses solids that overlap."""
+    if tolerance > 0:
+        raise NotSupported("The springrep geometry kernel glues only faces that touch exactly (no tolerance)")
+    sols = [x for s in shapes for x in solids(s)]
+    if len(sols) < 2:
+        raise KernelError("Gluing needs at least two solids")
+    try:
+        b, parts, contacts = sr.imprint([x.b for x in sols])
+    except sr.SpringrepError as e:
+        raise KernelError(f"Couldn't glue these solids ({e})") from None
+    return Body(b, pieces=[Body(x) for x in parts], glue=contacts)
+
+
+def _glued_once(body):
+    """How many faces, wires, edges and vertices of a glued body are a second copy of a shared one."""
+    b, faces_, wires, edge_pairs = body.b, set(), 0, set()
+    for fa, fb, es in body.glue or ():
+        if fb not in faces_:
+            faces_.add(fb)
+            wires += len(b.face_loops(fb))
+        edge_pairs.update((min(x, y), max(x, y)) for x, y in es)
+    vert_pairs = set()
+    for ea, eb in edge_pairs:
+        (a0, a1), (b0, b1) = b.edge_vertices(ea), b.edge_vertices(eb)
+        pa, pb0 = np.asarray(b.vertex_point(a0)), np.asarray(b.vertex_point(b0))
+        same = np.linalg.norm(pa - pb0) < 1e-6
+        vert_pairs.update([(a0, b0), (a1, b1)] if same else [(a0, b1), (a1, b0)])
+    return len(faces_), wires, _merged(edge_pairs), _merged(vert_pairs)
+
+
+def _merged(pairs):
+    """How many items the pairs make redundant: the items they name less the groups the pairs join them into."""
+    parent = {}
+
+    def root(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    n = 0
+    for x, y in pairs:
+        rx, ry = root(x), root(y)
+        if rx != ry:
+            parent[rx] = ry
+            n += 1
+    return n
 
 
 def shape_type(shape) -> str:
@@ -3749,8 +3814,9 @@ def topology_counts(shape) -> dict:
     if isinstance(shape, Body):
         b = shape.b
         n_sol = len(b.solid_ids())
-        return {"VERTEX": len(b.vertex_ids()), "EDGE": len(b.edge_ids()),
-                "WIRE": sum(len(b.face_loops(f)) for f in b.face_ids()), "FACE": len(b.face_ids()),
+        f2, w2, e2, v2 = _glued_once(shape) if shape.glue else (0, 0, 0, 0)
+        return {"VERTEX": len(b.vertex_ids()) - v2, "EDGE": len(b.edge_ids()) - e2,
+                "WIRE": sum(len(b.face_loops(f)) for f in b.face_ids()) - w2, "FACE": len(b.face_ids()) - f2,
                 "SHELL": n_sol, "SOLID": n_sol}
     return {"VERTEX": len(vertex_points(shape)), "EDGE": len(edges(shape)),
             "WIRE": len(explore(shape, "wire")) if shape_type(shape) in ("face", "wire", "compound") else 0,

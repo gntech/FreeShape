@@ -1008,6 +1008,36 @@ fn shell(py: Python<'_>, body: &Brep, open: Vec<usize>, thickness: f64, feature:
     Ok(brep(py.detach(|| ::springrep::edit::shell(&body.b, &fs, thickness, wall, feature)).map_err(err)?))
 }
 
+/// Glued parts: the solids `parts` with their faces cut where they lie on each other, gathered in one arena in
+/// order, the separate imprinted parts, and each contact as (face, face, [(edge, edge)]) in that arena's indices,
+/// the earlier part's face first. Parts that share material are an error.
+#[pyfunction]
+fn imprint(py: Python<'_>, parts: Vec<PyRef<'_, Brep>>) -> PyResult<(Brep, Vec<Brep>, Vec<(usize, usize, Vec<(usize, usize)>)>)> {
+    let bs: Vec<SBrep> = parts.iter().map(|p| p.b.clone()).collect();
+    let imp = py
+        .detach(|| {
+            let refs: Vec<&SBrep> = bs.iter().collect();
+            boolean::imprint(&refs, boolean::Glue::Off)
+        })
+        .map_err(err)?;
+    let mut all = SBrep::new();
+    let mut offs = Vec::with_capacity(imp.parts.len());
+    for p in &imp.parts {
+        offs.push((all.face_ids().count(), all.edge_ids().count()));
+        all.append(p);
+    }
+    let contacts = imp
+        .contacts
+        .iter()
+        .map(|c| {
+            let ((pa, fa), (pb, fb)) = (c.a, c.b);
+            let edges = c.edges.iter().map(|(ea, eb)| (ea.index() + offs[pa].1, eb.index() + offs[pb].1)).collect();
+            (fa.index() + offs[pa].0, fb.index() + offs[pb].0, edges)
+        })
+        .collect();
+    Ok((brep(all), imp.parts.into_iter().map(brep).collect(), contacts))
+}
+
 // ------------------------------------------------------------------------------------------------ sheets
 fn run(segs: &Bound<'_, PyList>) -> PyResult<Vec<NamedSegment>> {
     segs.iter().enumerate().map(|(i, s)| segment(&s, i)).collect()
@@ -1292,6 +1322,7 @@ fn springrep_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(fillet_radii, m)?,
         wrap_pyfunction!(fillet_variable, m)?,
         wrap_pyfunction!(chamfer_edges, m)?,
+        wrap_pyfunction!(imprint, m)?,
         wrap_pyfunction!(chamfer_two, m)?,
         wrap_pyfunction!(chamfer_angle, m)?,
         wrap_pyfunction!(shell, m)?,
