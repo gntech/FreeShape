@@ -39,6 +39,21 @@ def test_opencascade_is_the_default_and_supplies_everything():
     assert set(interface.CORE) <= K.CAPABILITIES
 
 
+def test_plugins_find_opencascades_helpers_under_their_old_names():
+    """Copies of the example plugins already in someone's plugin folder call K._as_wire, for one."""
+    if K.BACKEND != "occ":
+        pytest.skip("another backend chosen for this run")
+    box = K.box(2, 3, 4)
+    face, edge = K.faces(box)[0], K.edges(box)[0]
+    assert K.same(K._as_wire(K.BRepTools_OuterWire(face)), K.outer_wire(face))
+    assert len(K._faces_at_edge(box, edge)) == 2 and K._point_in(box, (1, 1, 1))
+    assert K.STL_MAX_TRIANGLES > 0 and K._line_param((0, 0), (1, 0)) and callable(K._smooth_continuation)
+    assert all(callable(getattr(K, n)) for n in K._OLD_NAMES)
+    assert K.std_plane("Top").gp_ax3().Direction().Z() == 1
+    with pytest.raises(AttributeError):
+        K._no_such_helper
+
+
 def test_an_unknown_backend_is_refused():
     r = _run(["-c", "import freeshape.kernel"], FREESHAPE_KERNEL="parasolid")
     assert r.returncode != 0 and "occ (the default) or springrep" in r.stderr

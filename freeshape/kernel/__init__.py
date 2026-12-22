@@ -12,12 +12,13 @@ The backend is chosen when FreeShape starts, by the FREESHAPE_KERNEL environment
   a feature that needs one goes red and says why instead of crashing.
 
 CAPABILITIES names the functions the backend in use really supplies (the UI can grey out the rest), BACKEND its
-name. Private helpers stay in their backend's module (tests of OpenCascade's use K.occ._name).
+name. Private helpers stay in their backend's module (tests of OpenCascade's use K.occ._name). On OpenCascade, plugins
+written when this was one module still find them here, under the names they had then (__getattr__).
 """
 import inspect as _inspect
 import os as _os
 
-from . import occ
+from . import common as _common, occ, recipes as _recipes, types as _types
 from .types import NotSupported
 
 BACKEND = (_os.environ.get("FREESHAPE_KERNEL") or "occ").strip().lower()
@@ -48,6 +49,28 @@ def _not_supported(name, fn, why=None):
 if BACKEND == "occ":
     from .occ import *  # noqa: F401,F403
     CAPABILITIES = frozenset(n for n in _public(occ) if _inspect.isfunction(getattr(occ, n)))
+
+    # Names from when the kernel was one module that have another now
+    _OLD_NAMES = {
+        "_any_perp": "any_perpendicular", "_blend_calls": "blend_calls", "_blend_pack": "blend_pack",
+        "_blend_unpack": "blend_unpack", "_faces_at_edge": "faces_at_edge", "_hlr_key": "hlr_key",
+        "_import_step_with_colors": "read_step_with_colors", "_point_in": "material_at",
+        "_tool_normal_at": "tool_normal_at", "BRepTools_OuterWire": "outer_wire"}
+
+    def __getattr__(name):
+        """OpenCascade's private helpers, for plugins that used them before (FreeShape itself must not:
+        tests/test_kernel_isolation.py)."""
+        if name in _OLD_NAMES:
+            return getattr(occ, _OLD_NAMES[name])
+        if name == "_line_param":
+            return _common._line_param
+        if name == "_smooth_continuation":
+            return lambda *args: _recipes.smooth_continuation(occ, *args)
+        if name == "STL_MAX_TRIANGLES":
+            return _types.STL_MAX_TRIANGLES
+        if name.startswith("_") and not name.startswith("__") and hasattr(occ, name):
+            return getattr(occ, name)
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 elif BACKEND == "springrep":
     from . import springrep as _impl
     _supplied = set()

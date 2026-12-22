@@ -112,7 +112,8 @@ ISO_PITCH = {"M1.6": 0.35, "M2": 0.4, "M2.5": 0.45, "M3": 0.5, "M4": 0.7, "M5": 
 
 # ------------------------------------------------------------------------------------------------ stored shapes
 # Shapes stored in documents (shape_to_brep) start with a tag naming the backend's format, so one backend never
-# misreads another's. Blobs saved before tags existed are OpenCascade's.
+# misreads another's. OpenCascade's are stored without one, as they always were, so every version of FreeShape can
+# read them; its tag is only read (some files were saved with it for a while).
 SHAPE_TAGS = {"occ": b"FSHAPE occ-brep-zlib 1\n", "springrep": b"FSHAPE springrep-codec 1\n"}
 
 
@@ -132,4 +133,4 @@ def untag_shape_blob(data: bytes, fmt: str) -> bytes:
         raise KernelError("This shape was stored in a format this version of FreeShape doesn't know")
     if fmt != "occ":
         raise KernelError(f"This shape was stored by the occ geometry kernel; the {fmt} kernel can't read it")
-    return data                                          # from before tags: OpenCascade's
+    return data                                          # no tag: OpenCascade's

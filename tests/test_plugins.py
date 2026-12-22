@@ -280,6 +280,18 @@ def _studio_file(path, shape, name):
     return Main.doc.uid, next(iter(Main.doc.state.parts))
 
 
+def test_add_shape_makes_a_part_of_each_solid():
+    from freeshape import kernel as K
+
+    class Main:
+        doc = Document()
+        viewport = None
+    P.CommandContext(Main).add_shape(K.compound([fs.box(10, 10, 10), fs.box(5, 5, 5, at=(20, 0, 0))]), "Pair")
+    parts = list(Main.doc.state.parts.values())
+    assert not Main.doc.errors and [round(K.volume(p.shape), 6) for p in parts] == [1000, 125]
+    assert all(K.shape_type(p.shape) == "solid" for p in parts)
+
+
 def test_open_with_allow_checks_linked_files(tmp_path, hostlog):
     from freeshape.assembly import AssemblyDoc
     inside, outside = tmp_path / "work", tmp_path / "elsewhere"

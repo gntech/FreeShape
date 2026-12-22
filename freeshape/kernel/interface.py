@@ -165,7 +165,7 @@ class Kernel(Protocol):
 
     def shape_to_brep(self, shape: Shape, triangles: bool = True) -> bytes:
         """The shape stored exactly, as documents keep it: the backend's own format behind its tag
-        (types.SHAPE_TAGS), so no backend misreads another's. triangles=False may leave out display meshes."""
+        (types.SHAPE_TAGS; OpenCascade's has none), so no backend misreads another's. triangles=False may leave out display meshes."""
 
     def shape_from_brep(self, data: bytes) -> Shape:
         """A shape shape_to_brep stored; KernelError for one stored in another backend's format."""

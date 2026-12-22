@@ -16,7 +16,7 @@ from . import recipes as _R
 from . import types as _types
 from .types import (  # noqa: F401  (shared by every backend)
     KernelError, NotSupported, Plane, std_plane, Mesh, SURFACE_CODE, CURVE_CODE, STL_RESOLUTIONS, SWEEP_CONTROLS,
-    MAX_FIT_POINTS, ISO_PITCH, tag_shape_blob, untag_shape_blob)
+    MAX_FIT_POINTS, ISO_PITCH, untag_shape_blob)
 from .common import THREAD_H, angle_about, any_perpendicular, thread_depth, view_axes  # noqa: F401
 from .common import _HLR_CACHE, _drop_covered, hlr_cached, hlr_key, hlr_store  # noqa: F401
 from OCP.gp import gp_Pnt, gp_Vec, gp_Dir, gp_Ax1, gp_Ax2, gp_Ax3, gp_Pln, gp_Circ, gp_Trsf
@@ -85,6 +85,9 @@ def _dir(v) -> gp_Dir:
 def _ax3(plane) -> gp_Ax3:
     """A Plane as OpenCascade's axis system: its origin, normal and x direction."""
     return gp_Ax3(_pnt(plane.origin), _dir(plane.normal), _dir(plane.xdir))
+
+
+Plane.gp_ax3 = _ax3        # for plugins: a method of planes before the kernel was a package
 
 
 def _vec(v) -> gp_Vec:
@@ -5188,7 +5191,8 @@ def located(shape, M):
 
 
 def shape_to_brep(shape, triangles=True) -> bytes:
-    """Serialise a shape (OpenCascade's native BREP text), zlib-compressed, behind the format's tag (types.SHAPE_TAGS).
+    """Serialise a shape (OpenCascade's native BREP text), zlib-compressed. Untagged, so that every version
+    of FreeShape can read the files it is stored in (see types.SHAPE_TAGS).
     triangles=False leaves out any display mesh the shape carries (exact geometry only: smaller)."""
     import os, tempfile, zlib
     from OCP.BRepTools import BRepTools
@@ -5201,7 +5205,7 @@ def shape_to_brep(shape, triangles=True) -> bytes:
             from OCP.TopTools import TopTools_FormatVersion
             BRepTools.Write_s(shape, path, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1)
         with open(path, "rb") as fh:
-            return tag_shape_blob("occ", zlib.compress(fh.read(), 6))
+            return zlib.compress(fh.read(), 6)
     finally:
         try:
             os.remove(path)

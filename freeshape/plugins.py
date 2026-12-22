@@ -582,7 +582,8 @@ class CommandContext:
             raise RuntimeError("Open a Part Studio first")
         f = d.make_feature("import")
         f["name"] = name
-        brep, meta = K.pack_import([(shape, None, None, {})])      # saved as exact geometry, as an import is
+        # saved as exact geometry, as an import is: a part for each solid (or the shape itself if it has none)
+        brep, meta = K.pack_import([(s, None, None, {}) for s in K.solids(shape) or [shape]])
         f["params"].update(brep=brep, meta=meta, filename=name)
         d.add_feature(f)
         return f["id"]

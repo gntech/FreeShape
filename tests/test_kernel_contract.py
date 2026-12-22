@@ -7,6 +7,7 @@ installed (bindings/springrep-py).
 import importlib
 import inspect
 import math
+import zlib
 
 import numpy as np
 import pytest
@@ -339,7 +340,10 @@ def test_step_round_trip(kb, tmp_path):
 def test_stored_shapes_are_tagged_and_read_back(kb):
     s = kb.cut(kb.box(10, 10, 2), kb.cylinder((5, 5, -1), (0, 0, 1), 1.0, 4.0))
     blob = kb.shape_to_brep(s)
-    assert any(blob.startswith(tag) for tag in SHAPE_TAGS.values())
+    if kb.__name__.endswith(".occ"):                  # no tag: every version of FreeShape reads it
+        assert zlib.decompress(blob).lstrip().startswith((b"CASCADE Topology", b"DBRep_DrawableShape"))
+    else:
+        assert blob.startswith(SHAPE_TAGS["springrep"])
     back = kb.shape_from_brep(blob)
     assert kb.volume(back) == pytest.approx(kb.volume(s), rel=1e-9) and len(kb.faces(back)) == len(kb.faces(s))
 
@@ -353,8 +357,7 @@ def test_a_backend_refuses_another_backends_stored_shapes():
         sr.shape_from_brep(occ.shape_to_brep(occ.box(1, 1, 1)))
 
 
-def test_shapes_stored_before_tags_are_opencascades():
-    occ = _backend("occ")
+def test_opencascades_stored_shapes_read_with_a_tag_too():
+    occ = _backend("occ")                              # (files were saved with one for a while)
     blob = occ.shape_to_brep(occ.box(1, 2, 3))
-    legacy = blob[len(SHAPE_TAGS["occ"]):]
-    assert occ.volume(occ.shape_from_brep(legacy)) == pytest.approx(6)
+    assert occ.volume(occ.shape_from_brep(SHAPE_TAGS["occ"] + blob)) == pytest.approx(6)
