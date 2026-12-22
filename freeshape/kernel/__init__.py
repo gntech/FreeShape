@@ -7,9 +7,9 @@ back in, not objects to call methods on.
 The backend is chosen when FreeShape starts, by the FREESHAPE_KERNEL environment variable:
 
 - occ (the default): OpenCascade, in occ.py. Everything the app uses.
-- springrep: springrep, in springrep.py, through the springrep-py bindings (bindings/springrep-py). A proof of
-  concept: it supplies the core (interface.py) and a little more. Every other kernel function raises
-  NotSupported, a KernelError, so a feature that needs one goes red and says why instead of crashing.
+- springrep: springrep, in springrep.py, through the springrep-py bindings (bindings/springrep-py). It supplies the
+  core (interface.py) and nearly all of the rest. A kernel function it lacks raises NotSupported, a KernelError, so
+  a feature that needs one goes red and says why instead of crashing.
 
 CAPABILITIES names the functions the backend in use really supplies (the UI can grey out the rest), BACKEND its
 name. Private helpers stay in their backend's module (tests of OpenCascade's use K.occ._name).
@@ -35,9 +35,9 @@ def _is_ocp(obj) -> bool:
     return (mod or "").startswith("OCP")
 
 
-def _not_supported(name, fn):
+def _not_supported(name, fn, why=None):
     def stub(*args, **kwargs):
-        raise NotSupported(f"The {BACKEND} geometry kernel can't do this yet ({name})")
+        raise NotSupported(why or f"The {BACKEND} geometry kernel can't do this yet ({name})")
     stub.__name__ = stub.__qualname__ = name
     stub.__doc__ = fn.__doc__
     stub.__signature__ = _inspect.signature(fn)
@@ -57,7 +57,7 @@ elif BACKEND == "springrep":
             globals()[_name] = getattr(_impl, _name)
             _supplied.add(_name)
         elif _inspect.isfunction(_obj) and _obj.__module__ == occ.__name__:
-            globals()[_name] = _not_supported(_name, _obj)
+            globals()[_name] = _not_supported(_name, _obj, _impl.WHY_NOT.get(_name))
         elif not _is_ocp(_obj):
             globals()[_name] = _obj                  # shared types and plain data
     for _name in _public(_impl):                     # what springrep has beyond OpenCascade's names

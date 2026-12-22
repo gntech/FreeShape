@@ -55,7 +55,7 @@ def test_springrep_supplies_the_core_and_says_what_it_cant_do():
         try:
             K.export_brep([K.box(1, 1, 1)], "unused.brep")
         except K.NotSupported as e:
-            assert isinstance(e, K.KernelError) and "export_brep" in str(e)
+            assert isinstance(e, K.KernelError) and ".brep" in str(e)
         else:
             raise AssertionError("export_brep should not be supported")
         assert not hasattr(K, "BRepAdaptor_Curve") and not hasattr(K, "GeomAbs_Line")   # no OpenCascade handed out

@@ -1,7 +1,7 @@
-"""The geometry kernel on springrep: the core of interface.Kernel, through the springrep-py bindings.
+"""The geometry kernel on springrep, through the springrep-py bindings.
 
-A proof of concept. It supplies the core the contract tests hold every backend to (tests/
-test_kernel_contract.py), not yet the rest of what the app uses, which occ.py supplies.
+It supplies the core the contract tests hold every backend to (tests/test_kernel_contract.py) and nearly all of the
+rest the app uses (tests/test_kernel_backend_parity.py).
 
 Handles:
 - Body: a springrep Brep (one solid, or several held together: a compound).
@@ -11,11 +11,12 @@ Handles:
   (u, v) coordinates.
 
 springrep names every face after the operation that made it ("extrude3.c2", "fillet1.round_0"), and later
-operations keep the names: face_names() gives them, for references that survive rebuilds.
+operations keep the names: face_names() gives them. The feature's number goes up with every operation, so a name
+holds within one rebuild only; naming.py is what finds faces again after one.
 
-Not supported yet (they raise KernelError): extruding the face of a solid, extruding at a slant, sketches whose
-curves cross each other inside a loop, splines/ellipses/text in sketches, fillets of varying radius, chamfers of
-two distances or at an angle.
+Not supported yet (they raise NotSupported, a KernelError): splitting faces, fills through guide points, surfaces
+fitted to points, sweeping along splines or with most sweep controls, sweeping a solid's edges into surfaces, and
+OpenCascade's own .brep files.
 """
 from __future__ import annotations
 
@@ -35,6 +36,9 @@ from . import recipes as _R
 from . import nurbs2d as _N
 
 EDGE_ANGLE = 0.1
+# What the app tells the user instead of the general "can't do this yet", for functions left out on purpose
+WHY_NOT = {name: ".brep files are OpenCascade's own format, which the springrep geometry kernel can't "
+                 f"{verb} - use STEP instead" for name, verb in (("import_brep", "read"), ("export_brep", "write"))}
 _names = itertools.count(1)
 
 
@@ -441,6 +445,13 @@ def _meetings(a: _Seg, b: _Seg, tol):
         (c1, r1, _, _), (c2, r2, _, _) = a.data, b.data
         dv = np.subtract(c2, c1)
         dist = float(np.linalg.norm(dv))
+        if dist < tol and abs(r1 - r2) < tol:
+            # along one circle: each is split where the other ends on it (as lines on one line are)
+            for x, y, turned in ((a, b, False), (b, a, True)):
+                for v, pt in ((0.0, y.start), (1.0, y.end)):
+                    u = _arc_param(x.data, pt)
+                    out.append((v, u) if turned else (u, v))
+            return out
         if dist < tol or dist > r1 + r2 + tol or dist < abs(r1 - r2) - tol:
             return out
         x = (dist * dist + r1 * r1 - r2 * r2) / (2 * dist)
@@ -573,16 +584,14 @@ def _sketch_loops(curves, cells=False):
             a, b = nodes[ends[k][0]], nodes[ends[k][1]]
             segs[k] = _Seg("line", (a, b), a, b, sg.name)
     alive = {k for k, (a, b) in enumerate(ends) if a != b}
-    same_as = {}                                          # a piece two overlapping curves both give: once
+    same_as: dict = {}                                    # a piece two overlapping curves both give: once
     for k in sorted(alive):
-        sg = segs[k]
-        if sg.kind != "line":
-            continue
-        key = tuple(sorted(ends[k]))
-        if key in same_as:
+        middle = _seg_at(segs[k], 0.5)
+        twins = same_as.setdefault((*sorted(ends[k]), segs[k].kind), [])
+        if any(math.dist(middle, m) < 10 * tol for m in twins):
             alive.discard(k)
         else:
-            same_as[key] = k
+            twins.append(middle)
     while True:                                          # chains that lead nowhere bound nothing
         degree: dict = {}
         for k in alive:
@@ -867,6 +876,23 @@ def _swept_run(segs, sweep):
     return sweep(list(segs))
 
 
+def _faced(sheet, plane, segs, going):
+    """The sheet swept from segs on plane, turned to face the way going(point) crossed with the curve's direction."""
+    fs = [(sheet, f) for f in sheet.face_ids()]
+    for s in segs:
+        (uv,), (duv,) = _seg_points(s, np.array([0.5]))
+        q = np.asarray(plane.to_world(*uv), float)
+        want = np.cross(going(q), duv[0] * np.asarray(plane.xdir) + duv[1] * np.asarray(plane.ydir))
+        if np.linalg.norm(want) < 1e-9:
+            continue                                       # on the axis, or along the sweep: no telling here
+        at = tuple(map(float, q))
+        f = min((f for _b, f in fs), key=lambda f: sheet.nearest(at, "faces", [f])[0])
+        have = float(np.array(sheet.face_normal_near(f, at)) @ want)
+        if abs(have) > 1e-6 * np.linalg.norm(want):
+            return sr.sheet_flipped(sheet) if have < 0 else sheet
+    return sheet
+
+
 def _sheets(parts):
     """Swept results side by side: solids fused, sheets kept as they are, each its own piece."""
     if len(parts) == 1:
@@ -924,11 +950,12 @@ def extrude(profile_faces, direction, depth, symmetric=False, depth2=0.0):
         k = slant(plane)
         a, b = sorted((k * lo, k * hi))
         sh = _swept_run(segs, lambda run_: sr.sheet_extrude(run_, _plane_frame(plane, a), b - a, feat))
+        out = k > 0 if hi > lo else k < 0                     # going along the plane's normal
         # facing as OpenCascade's does: the way it goes crossed with the curve's tangent (springrep's faces the
         # tangent crossed with the plane's normal)
         start = Plane(np.asarray(plane.origin, float) + (a / k) * d, plane.xdir, plane.normal)
-        return Body(_sheared(sr.sheet_flipped(sh) if k > 0 else sh, plane, d * k),
-                    made=(start, list(segs), ((b - a) / k) * d, k > 0))
+        return Body(_sheared(sr.sheet_flipped(sh) if out else sh, plane, d * k),
+                    made=(start, list(segs), ((b - a) / k) * d, out))
     return _sweep_all(profile_faces, one, "extrude", run)
 
 
@@ -961,10 +988,12 @@ def revolve(profile_faces, axis_p, axis_d, angle_deg, symmetric=False, back=0.0)
 
     def run(pl, segs):
         fr = sr.Frame(turn.point(pl.origin), turn.vector(pl.normal), turn.vector(pl.xdir))
-        o = turn.point(tuple(map(float, axis_p)))
-        return _swept_run(segs, lambda run_: sr.sheet_revolve(
-            run_, fr, o, turn.vector(tuple(map(float, axis_d))),
-            math.tau if whole else math.radians(angle_deg), feat))
+        o, ax = np.array(turn.point(tuple(map(float, axis_p)))), np.array(turn.vector(tuple(map(float, axis_d))))
+        sh = _swept_run(segs, lambda run_: sr.sheet_revolve(
+            run_, fr, tuple(o), tuple(ax), math.tau if whole else math.radians(angle_deg), feat))
+        way = 1.0 if whole or angle_deg > 0 else -1.0
+        at = Plane(np.array(fr.origin), np.array(fr.x), np.array(fr.z))
+        return _faced(sh, at, segs, lambda q: way * np.cross(ax, q - o))
     return _sweep_all(profile_faces, one, "revolve", run)
 
 
@@ -1023,7 +1052,6 @@ def _fused(b):
     return b if len(b.solid_ids()) < 2 else sr.union_all(_solid_list(b))
 
 
-@_k
 def _each_glued(a, b, op):
     """op(solid, b) for each solid of a glued body, gathered again (unglued: the caller glues them once more).
     springrep's booleans take solids that lie on each other's faces one at a time."""
@@ -1032,6 +1060,7 @@ def _each_glued(a, b, op):
     return compound(kept) if kept else outs[0]
 
 
+@_k
 def cut(a, b, check=False, volume_check=False):
     if isinstance(a, Body) and a.glue:
         return _each_glued(a, b, cut)
@@ -1094,12 +1123,12 @@ def _edge_indices(shape, edge_list):
     return body, out
 
 
-@_k
 def _me():
     import sys
     return sys.modules[__name__]
 
 
+@_k
 def fillet(shape, edge_list, radius, radius2=None, propagate=True):
     """Round the edges (and the smooth chains they belong to). radius2: a variable fillet whose radius changes
     evenly from `radius` at the start of each picked edge's chain to radius2 at the other end. propagate False
@@ -1639,9 +1668,19 @@ def discretize_edge(e, defl=0.01, ang_defl=EDGE_ANGLE) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------------- moving
+def _pieces_too(body, move):
+    """A body's pieces moved as it is (its faces and edges keep their numbers, so its glue stays as it was)."""
+    return None if body.pieces is None else [move(x) for x in body.pieces]
+
+
 def _moved(shape, t):
     if isinstance(shape, Body):
-        return Body(shape.b.transformed(t))
+        made = shape.made
+        if made is not None:
+            pl, segs, v, out = made
+            made = (Plane(np.array(t.point(pl.origin)), np.array(t.vector(pl.xdir)), np.array(t.vector(pl.normal))),
+                    segs, np.array(t.vector(tuple(map(float, v)))), out)
+        return Body(shape.b.transformed(t), made, _pieces_too(shape, lambda x: _moved(x, t)), shape.glue)
     if isinstance(shape, SketchFace):
         pl = shape.plane
         return SketchFace(Plane(np.array(t.point(pl.origin)), np.array(t.vector(pl.xdir)),
@@ -1847,15 +1886,21 @@ def faces_named(shape, name: str) -> list:
 
 @_k
 def shape_to_brep(shape, triangles=True) -> bytes:
-    """A solid stored exactly (springrep's own encoding), behind its format tag; shape_from_brep reads it back."""
-    return tag_shape_blob("springrep", _body(shape).b.to_bytes())
+    """A solid stored exactly (springrep's own encoding), behind its format tag; shape_from_brep reads it back.
+    Glued solids are stored one by one, and glued again when read."""
+    body = _body(shape)
+    if body.glue:
+        return tag_shape_blob("springrep", sr.to_bytes_all([x.b for x in body.pieces]))
+    return tag_shape_blob("springrep", body.b.to_bytes())
 
 
 @_k
 def shape_from_brep(data: bytes):
     bodies = sr.from_bytes(untag_shape_blob(data, "springrep"))
-    if len(bodies) != 1:
+    if not bodies:
         raise KernelError("Stored part copy is unreadable")
+    if len(bodies) > 1:
+        return glue_solids([Body(b) for b in bodies])
     return Body(bodies[0])
 
 
@@ -2482,15 +2527,7 @@ def _wire_loop_in(wire: SketchWire, plane: Plane):
     if not (np.allclose(pl.normal, plane.normal, atol=1e-9) and np.allclose(pl.xdir, plane.xdir, atol=1e-9)
             and abs(float(np.asarray(pl.origin - plane.origin) @ plane.normal)) < 1e-9):
         raise NotSupported("springrep backend: wires on different planes can't make one face yet")
-    du = float((pl.origin - plane.origin) @ plane.xdir)
-    dv = float((pl.origin - plane.origin) @ plane.ydir)
-    out = []
-    for s in _plain(wire.face.loops()[wire.loop]):
-        if s[0] == "line":
-            out.append(("line", (s[1][0] + du, s[1][1] + dv), (s[2][0] + du, s[2][1] + dv), s[3]))
-        else:
-            out.append(("arc", (s[1][0] + du, s[1][1] + dv), *s[2:]))
-    return out
+    return [_seg_on(s, pl, plane) for s in _plain(wire.face.loops()[wire.loop])]
 
 
 @_k
@@ -2920,10 +2957,37 @@ def _selection(shape):
 
 
 def _samples(shape, defl=1e-4):
-    """Points along a sketch shape's edges (for distances to shapes springrep doesn't hold)."""
-    if isinstance(shape, Point):
-        return shape.p.reshape(1, 3)
+    """Points along a helix or other curve springrep doesn't hold (for distances to it)."""
     return np.vstack([discretize_edge(e, defl) for e in edges(shape)])
+
+
+def _held(shape):
+    """The shape as parts of springrep bodies, [(body, kind, ids)], for its distance search: a sketch region as a
+    flat sheet, a sketch curve as an edge of one swept from it. None for a shape with a helix in it."""
+    sel = _selection(shape)
+    if sel is not None:
+        return [sel]
+    if isinstance(shape, SketchFace):
+        flat = _sheet_of(shape)
+        return [(Body(flat), "faces", flat.face_ids())]
+    if isinstance(shape, SketchEdge):
+        pl, seg = shape.face.plane, _plain([shape.seg()])[0]
+        high = max(edge_length(shape), 1e-3)
+        b = _swept_run([seg], lambda run_: sr.sheet_extrude(run_, _plane_frame(pl), high, "curve"))
+        o, n = np.asarray(pl.origin, float), np.asarray(pl.normal, float)
+        body = Body(b)
+        low = [e.i for e in edges(body) if all(abs(float((q - o) @ n)) < 1e-6 * high
+                                               for q in _edge_at(e, [0.0, 0.5, 1.0])[0])]
+        return [(body, "edges", low)]
+    if isinstance(shape, (Group, Chain, SketchWire)):
+        out = []
+        for x in shape.items if not isinstance(shape, SketchWire) else edges(shape):
+            got = _held(x)
+            if got is None:
+                return None
+            out += got
+        return out or None
+    return None
 
 
 def _sketch_nearest(shape, p):
@@ -2991,21 +3055,20 @@ def point_distance(p, shape, missing=1e9) -> float:
 def min_distance(a, b):
     """(distance, point on a, point on b) between the nearest points of two shapes, or None."""
     try:
-        sa, sb = _selection(a), _selection(b)
-        if sa is not None and sb is not None:
-            d, pa, pb = sa[0].b.closest(sb[0].b, sa[1], sa[2], sb[1], sb[2])
+        if isinstance(a, Point):
+            d, on_b = _nearest(b, a.p)
+            return d, a.p, on_b
+        if isinstance(b, Point):
+            d, on_a = _nearest(a, b.p)
+            return d, on_a, b.p
+        ha, hb = _held(a), _held(b)
+        if ha is not None and hb is not None:
+            d, pa, pb = min((x.b.closest(y.b, k, i, m, j) for x, k, i in ha for y, m, j in hb), key=lambda r: r[0])
             return d, np.array(pa, float), np.array(pb, float)
-        if isinstance(a, Point) or sa is None and sb is not None:       # sample the side springrep doesn't hold
-            best = None
-            for q in _samples(a):
-                d, on_b = _nearest(b, q)
-                if best is None or d < best[0]:
-                    best = (d, q, on_b)
-            return best
-        if sa is not None or isinstance(b, Point):
+        if ha is not None:
             r = min_distance(b, a)
             return None if r is None else (r[0], r[2], r[1])
-        return None
+        return min(((d, q, on_b) for q in _samples(a) for d, on_b in [_nearest(b, q)]), key=lambda r: r[0])
     except (sr.SpringrepError, KernelError, ValueError):
         return None
 
@@ -3253,7 +3316,13 @@ def _affine(shape, M, t):
         b = shape.b.affine(M.tolist(), tuple(map(float, t)))
         if np.linalg.det(M) < 0:                 # a mirror: its faces are marked as such (see _mirrored_face)
             b = b.names_marked(_MIRRORED)
-        return Body(b)
+        made = shape.made
+        if made is not None:                     # (how it was made carries over only where shapes stay as they are)
+            pl, segs, v, out = made
+            rigid = np.allclose(M.T @ M, np.eye(3), atol=1e-9) and np.linalg.det(M) > 0
+            made = (Plane(M @ pl.origin + t, M @ pl.xdir, M @ pl.normal), segs, M @ np.asarray(v, float), out) \
+                if rigid else None
+        return Body(b, made, _pieces_too(shape, lambda x: _affine(x, M, t)), shape.glue)
     if isinstance(shape, Point):
         return Point(M @ np.asarray(shape.p, float) + t)
     if isinstance(shape, Helix):
@@ -3364,6 +3433,8 @@ def _seg_on(s, src: Plane, dst: Plane):
         return dst.to_local(src.to_world(*uv))
     if s[0] == "line":
         return ("line", m(s[1]), m(s[2]), _seg_name(s[3]))
+    if s[0] == "nurbs":
+        return ("nurbs", s[1], s[2], tuple(tuple(map(float, m(q)[:2])) for q in s[3]), s[4], _seg_name(s[5]))
     c, r, a0, sw = s[1], s[2], s[3], s[4]
     c2 = m(c)
     p0 = m((c[0] + r * math.cos(a0), c[1] + r * math.sin(a0)))
@@ -4167,6 +4238,25 @@ def wire_ends(wire):
     return np.asarray(a, float), np.asarray(b, float)
 
 
+def _param_along(edge, share):
+    """The parameter (0 to 1) at a share of the edge's arc length. Lines, arcs and helices run evenly; the rest
+    are measured."""
+    if share <= 0.0 or share >= 1.0 or isinstance(edge, Helix) or curve_type(edge) in ("line", "circle"):
+        return share
+    known = _ALONG.get(id(edge))
+    if known is None or known[0] is not edge:
+        ts = np.linspace(0.0, 1.0, 1025)
+        speed = np.linalg.norm(_edge_at(edge, ts)[1], axis=1)
+        far = np.concatenate([[0.0], np.cumsum((speed[1:] + speed[:-1]) / 2)])
+        if len(_ALONG) > 32:
+            _ALONG.clear()
+        known = _ALONG[id(edge)] = (edge, ts, far / (far[-1] or 1.0))
+    return float(np.interp(share, known[2], known[1]))
+
+
+_ALONG: dict = {}
+
+
 def wire_frames(wire, distances, from_end=False):
     """Points and unit tangents along a wire at the given arc-length distances from its start (or its end, going
     back): [(point, tangent)], plus the wire's length and whether it's closed."""
@@ -4185,8 +4275,8 @@ def wire_frames(wire, distances, from_end=False):
             acc += lens[k]
             k += 1
         e, f = run[k]
-        t = (s - acc) / lens[k] if lens[k] > 0 else 0.0     # lines and arcs: arc length runs even with the parameter
-        p, d = _edge_at(e, [t if f else 1.0 - t])
+        t = (s - acc) / lens[k] if lens[k] > 0 else 0.0
+        p, d = _edge_at(e, [_param_along(e, t if f else 1.0 - t)])
         tang = d[0] if f else -d[0]
         tang = tang / (np.linalg.norm(tang) or 1.0)
         out.append((p[0], -tang if from_end else tang))
@@ -4394,7 +4484,7 @@ def surface_point_normal(face, pt=None):
     """(point, outward unit normal) on a face: the point of the face nearest `pt`, or its middle when pt is None."""
     if isinstance(face, SketchFace):
         n = np.asarray(face.plane.normal, float)
-        q = area_centroid(face) if pt is None else np.asarray(pt, float)
+        q = area_centroid(face)[1] if pt is None else np.asarray(pt, float)
         o = np.asarray(face.plane.origin, float)
         return q - ((q - o) @ n) * n, n / np.linalg.norm(n)
     f = _sub_face(face)
@@ -4556,11 +4646,13 @@ def thin_outlines(wire, thickness, side="mid", normal=None, thickness2=None):
     if fr is None:
         raise NotSupported("springrep backend: only sketch curves can be thickened yet")
     pl, run = fr
-    if normal is not None and float(np.asarray(normal, float) @ np.asarray(pl.normal, float)) < 0:
-        a, b = -a, -b                                     # the side is reckoned about the normal given
     ends = _seg_ends(run[0])[0], _seg_ends(run[-1])[1]
     closed = bool(np.linalg.norm(ends[0] - ends[1]) < 1e-7 * max(1.0, float(np.abs(ends[0]).max())))
-    # OpenCascade's sense: a positive offset of an open curve goes to the right of it about the normal
+    # OpenCascade's sense: a positive offset goes outward from a closed curve, whichever way it's drawn, and to the
+    # right of an open one about the normal
+    if _loop_area(run) < 0 if closed else \
+            normal is not None and float(np.asarray(normal, float) @ np.asarray(pl.normal, float)) < 0:
+        a, b = -a, -b
     ra, rb = _run_moved(run, a, closed), _run_moved(run, b, closed)
     if closed:
         wa, wb = _loop_wire(ra, pl), _loop_wire(rb, pl)
@@ -4889,7 +4981,9 @@ def hlr_project(shape, d, up, defl=None, fast=False):
     body = compound(solids(shape) or [shape]) if not isinstance(shape, Body) else shape
     lo, hi = bbox(body)
     size = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) or 1.0
-    defl = defl or max(size * 2e-4, 1e-3)
+    if not defl:                                             # fine enough for the smallest round edge
+        rs = [c["radius"] for c in map(body.b.edge_curve, body.b.edge_ids()) if c["kind"] == "circle"]
+        defl = max(min([size * 2e-4] + [r * 0.01 for r in rs]), size * 2e-6, 1e-4)
     vis, hid = body.b.hidden_lines(tuple(map(float, -np.asarray(dv, float))), defl)
     circles = []
     for e in body.b.edge_ids():
@@ -4897,9 +4991,9 @@ def hlr_project(shape, d, up, defl=None, fast=False):
         if c["kind"] == "circle" and abs(abs(np.asarray(c["z"], float) @ dv) - 1) < 1e-9:
             o = np.asarray(c["origin"], float)
             circles.append((np.array([o @ right, o @ upv]), float(c["radius"])))
-    tol = max(size * 1e-7, 1e-7)
-    v2 = _hlr_curves_2d(vis, right, upv, circles, max(defl, tol))
-    h2 = _hlr_curves_2d(hid, right, upv, circles, max(defl, tol))
+    tol = max(size * 1e-6, 1e-6)
+    v2 = _hlr_curves_2d(vis, right, upv, circles, tol)
+    h2 = _hlr_curves_2d(hid, right, upv, circles, tol)
     v2 = _drop_doubled(v2, size * 1e-6 + 1e-6)
     res = {"visible": v2, "hidden": _drop_covered(_drop_doubled(h2, size * 1e-6 + 1e-6), v2, size * 1e-6 + 1e-6),
            "tangent": []}
@@ -5619,3 +5713,186 @@ def import_stl(path, progress=None):
         name = stem if len(bodies_) == 1 else f"{stem} {k + 1}"
         out.append((shape, name, None, {}))
     return out
+
+
+# ------------------------------------------------------------------------------------------------- section view
+@_k
+def section_caps(shape, plane: Plane):
+    """Faces where `plane` cuts `shape` (the solid caps shown in a section view).
+    Material on the +normal side is removed."""
+    lo, hi = bbox(shape)
+    n = np.asarray(plane.normal, float)
+    c = (lo + hi) / 2
+    if abs(float((c - plane.origin) @ n)) > float(np.linalg.norm(hi - lo)) / 2 + 1e-6:
+        return []                                             # the plane misses the part entirely
+    out = []
+    for sol in solids(shape):
+        try:
+            kept = section_cut(sol, plane.origin, n)
+        except KernelError:
+            continue                                          # no cap for that one, rather than no view at all
+        out += [f for fs in section_faces(kept, plane.origin, n) for f in fs]
+    return out
+
+
+# ------------------------------------------------------------------------------------------- measuring and mates
+def _sphere(face):
+    s = face.body.b.face_surface(face.i) if isinstance(face, Sub) and face.kind == "face" else {"kind": "plane"}
+    if s["kind"] != "sphere":
+        raise KernelError("Pick a spherical face")
+    return s
+
+
+def sphere_centre(face) -> np.ndarray:
+    """The centre of a spherical face."""
+    return np.array(_sphere(face)["origin"], float)
+
+
+def sphere_radius(face) -> float:
+    """The radius of a spherical face."""
+    return float(_sphere(face)["radius"])
+
+
+def tangent_at_middle(edge):
+    """(point, tangent) at the middle of an edge's parameter range; the tangent is the curve's derivative, not
+    scaled to unit length."""
+    return edge_ends(edge)[2]
+
+
+def length_centroid(shape):
+    """(length, centroid) of an edge or a shape's edges."""
+    infos = [edge_info(e) for e in edges(shape)]
+    lens = np.array([i["len"] for i in infos], float)
+    if not infos or lens.sum() <= 0:
+        raise KernelError("There are no edges to measure")
+    return float(lens.sum()), lens @ np.array([i["c"] for i in infos], float) / lens.sum()
+
+
+def line_edge(p, d, t0, t1):
+    """The straight edge from p + t0·d to p + t1·d (d scaled to unit length)."""
+    p, d = np.asarray(p, float), np.asarray(d, float)
+    d = d / np.linalg.norm(d)
+    return segment_edge(p + t0 * d, p + t1 * d)
+
+
+def tangents_at_closest(ea, eb):
+    """Unit tangents of two edges where they come closest to each other."""
+    near = min_distance(ea, eb)
+    if near is None:
+        raise KernelError("Couldn't find where these edges are closest")
+    return [edge_closest(ea, near[1])[1], edge_closest(eb, near[2])[1]]
+
+
+# -------------------------------------------------------------------------------------------------------- wires
+def wire_edges_in_order(wire):
+    """A wire's edges in order along it."""
+    return [e for e, _forward in _wire_run(wire)]
+
+
+def straight_line_ends(wire):
+    """(start, end) if the wire is one straight line, else None."""
+    es = edges(wire)
+    return wire_ends(wire) if len(es) == 1 and _is_line(es[0]) else None
+
+
+def wire_is_closed(wire) -> bool:
+    a, b = wire_ends(wire)
+    return bool(np.linalg.norm(a - b) < 1e-7)
+
+
+def edge_key(e, q=1e-5):
+    """A position key for an edge (its ends and middle), so the same edge of two separate faces matches."""
+    a, b, m = (tuple(round(float(c) / q) for c in p) for p, _d in edge_ends(e))
+    return (*sorted((a, b)), m)
+
+
+def _edge_read(edge):
+    """The solid's own edge behind an edge of one of its faces read as a region (_face_as_region)."""
+    if isinstance(edge, SketchEdge):
+        for body, region in _AS_REGION.values():
+            if region is edge.face:
+                return Sub(body, "edge", int(_seg_name(edge.seg()[-1])[1:]))
+    return edge
+
+
+def wire_plane(wire, fallback_normal=None):
+    """The plane a (flat) wire lies in: (origin, normal). Straight single lines have no plane of their own:
+    fallback_normal (the sketch's) is used then."""
+    es = edges(wire)
+    lo, hi = bbox(wire)
+    mid = (lo + hi) / 2
+    pts = np.vstack([edge_points(e, 16) for e in es])
+    _u, sv, vt = np.linalg.svd(pts - pts.mean(axis=0), full_matrices=False)
+    size = max(float(sv[0]), 1e-12)
+    if len(sv) > 2 and sv[1] > 1e-7 * size and sv[2] < 1e-6 * max(1.0, size):
+        if len(es) == 1 and curve_type(es[0]) == "circle":    # a circle has an axis of its own
+            return mid, np.asarray(edge_info(_edge_read(es[0]))["axis"], float)
+        n = vt[2]                                             # along the axis it points along most, as OpenCascade's
+        return mid, n if n[int(np.argmax(np.abs(n)))] > 0 else -n
+    if fallback_normal is None:
+        raise KernelError("The curves must lie flat (in one plane)")
+    return mid, np.asarray(fallback_normal, float)
+
+
+# ------------------------------------------------------------------------------------------ surfaces swept from curves
+def _closings(segs):
+    """Ways to close an open run of segments into an outline, as lists of lines from its end to its start that
+    don't cross it: straight across, or by a corner off to either side."""
+    (a, _), (_, b) = _seg_ends(segs[0]), _seg_ends(segs[-1])
+    pts = np.vstack([_loop_polygon([x]) for x in segs] + [b[None]])
+    span = float(np.linalg.norm(np.ptp(pts, axis=0)))
+    chord = a - b
+    across = chord / np.linalg.norm(chord)
+    side = np.array([-across[1], across[0]])
+    ways = [] if all(x[0] == "line" for x in segs) and np.abs((pts - a) @ side).max() < 1e-7 * span else [[]]
+    ways += [[(a + b) / 2 + sgn * far * span * side] for far in (0.5, 1.5) for sgn in (1, -1)]
+    curves = [_nurbs_seg(_seg_nurbs(x), "") if x[0] == "nurbs" else
+              _Seg(x[0], tuple(x[1:3]) if x[0] == "line" else tuple(x[1:5]), *map(tuple, _seg_ends(x)), "")
+              for x in segs]
+    for corners in ways:
+        stops = [b, *corners, a]
+        lines = [("line", tuple(map(float, p)), tuple(map(float, q)), f"closing{i}")
+                 for i, (p, q) in enumerate(zip(stops, stops[1:]))]
+        hits = [np.asarray(_seg_at(ln, t)) for x in lines for ln in [_Seg("line", (x[1], x[2]), x[1], x[2], "")]
+                for c in curves for t, u in _meetings(ln, c, 1e-7 * span)
+                if -1e-9 <= t <= 1 + 1e-9 and -1e-9 <= u <= 1 + 1e-9]
+        if all(min(np.linalg.norm(h - a), np.linalg.norm(h - b)) < 1e-6 * span for h in hits):
+            yield lines
+
+
+def _curve_swept(wire, path_wire, control):
+    """The surface a curve makes swept along a path: the solid of an outline it is part of, swept the same way,
+    and of that only the faces the curve itself made."""
+    fr = _flat_run(wire)
+    if fr is None:
+        raise NotSupported("springrep backend: only sketch curves can be swept into surfaces yet")
+    pl, segs = fr
+    segs = [(*x[:-1], f"curve{i}") for i, x in enumerate(segs)]
+    a, b = _seg_ends(segs[0])[0], _seg_ends(segs[-1])[1]
+    closed = np.linalg.norm(a - b) < 1e-7 * max(1.0, float(np.abs(a).max()))
+    failed = None
+    for more in [[]] if closed else _closings(segs):
+        try:
+            outline = _ccw(segs + more)
+            solid = _body(sweep([SketchFace(pl, sr.Region([outline]))], path_wire, control))
+            mine = [f for f in solid.b.face_ids()
+                    if any(part.startswith("curve") for n in solid.b.face_names(f) for part in n.split("."))]
+            sheet = sr.sheet_from_faces(solid.b, mine)
+            break
+        except NotSupported:
+            raise
+        except (KernelError, sr.SpringrepError) as e:
+            failed = failed or e
+    else:
+        raise KernelError(f"Couldn't sweep that curve along the path ({failed})")
+    e, forward = _wire_run(path_wire)[0]
+    way = _edge_at(e, [0.0])[1][0] if forward else -_edge_at(e, [1.0])[1][0]
+    return Body(_faced(sheet, pl, segs, lambda _q: -way))      # (as OpenCascade's: the curve crossed with the path)
+
+
+@_k
+def sweep_curves(wires, path_wire, control=None):
+    """Surfaces made by sweeping curves (wires) along a path."""
+    if not wires:
+        raise KernelError("Select a profile to sweep")
+    return combine([_curve_swept(w, path_wire, control) for w in wires])

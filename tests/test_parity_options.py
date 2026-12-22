@@ -245,3 +245,15 @@ def test_pattern_and_mirror_faces():
     doc.rebuild()
     _add(doc, "mirror", type="faces", faces=boss, plane={"kind": "std", "name": "Right"})
     assert abs(_vol(doc) - (before + math.pi * 16 * 6)) < 1e-3
+
+
+def test_sweep_surface_along_a_bent_path():
+    """An open sketch curve swept as a Surface: a sheet as long as the path, mitred at its corner."""
+    doc = Document()
+    sid, ids = _sketch(doc, lambda s: [s.add_line(s.add_point(0, -1), s.add_point(0, 1))])
+    pid, pids = _bent_path(doc)
+    _add(doc, "sweep", creation="surface", curves=[{"kind": "sketch_chain", "sketch": sid, "entity": ids[0]}],
+         path=[{"kind": "sketch_chain", "sketch": pid, "entity": pids[0]}])
+    sheet = next(iter(doc.state.parts.values())).shape
+    assert not K.solids(sheet) and len(K.faces(sheet)) == 2
+    assert abs(sum(K.face_info(f)["area"] for f in K.faces(sheet)) - 2 * 20 * (1 + math.sqrt(2))) < 1e-3

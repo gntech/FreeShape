@@ -176,7 +176,9 @@ def _clamp_periodic(deg, ctrl, w, n):
 
 
 def through(pts, closed=False):
-    """The cubic spline through the points (closed: a smooth loop), by chord length; None if too few points."""
+    """The cubic spline through the points (closed: a loop), by chord length; None if too few points. The directions
+    at its ends are those of the cubic through the four points nearest each (a loop: the first four), the curve
+    OpenCascade's interpolation gives, so a sketch has one shape on every backend."""
     q = _clean(pts, closed)
     if len(q) < (3 if closed else 2):
         return None
@@ -184,10 +186,20 @@ def through(pts, closed=False):
     t = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
     if len(P) == 2:
         return Nurbs(1, [t[0], t[0], t[1], t[1]], P)
-    k = 3 if len(P) > 3 or closed else 2
-    b = make_interp_spline(t, P, k=k, bc_type="periodic" if closed else ("natural" if k == 3 else None))
-    c = Nurbs(b.k, b.t, b.c)
-    return c.trimmed(0.0, 1.0) if closed else c
+    if len(P) == 3:
+        b = make_interp_spline(t, P, k=2)
+    else:
+        n = min(4, len(q))
+        d0 = _end_direction(t[:n], P[:n], t[0])
+        d1 = d0 if closed else _end_direction(t[-n:], P[-n:], t[-1])
+        b = make_interp_spline(t, P, k=3, bc_type=([(1, d0)], [(1, d1)]))
+    return Nurbs(b.k, b.t, b.c)
+
+
+def _end_direction(t, P, at):
+    """The derivative at `at` of the polynomial through points P at parameters t."""
+    s = (t - at) / (t[-1] - t[0])
+    return np.array([np.polyfit(s, P[:, k], len(s) - 1)[-2] for k in (0, 1)]) / (t[-1] - t[0])
 
 
 def on_poles(pts, closed=False, weights=None):
