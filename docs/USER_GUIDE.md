@@ -14,7 +14,8 @@ The **⌂ Home** button at the top goes back to it (and back to your work again)
 **Navigation** — right-drag to rotate (around the point under the cursor, or the centre of the model when you
 start over empty space — a small blue marker shows the centre of rotation; View → *Rotate around* can make it
 always the model centre or always the origin, and View → *Keep Z up when rotating (turntable)* turns about the
-vertical Z axis so the model never tips over or rolls), middle-drag or Ctrl+right-drag to pan, wheel to zoom at the cursor.
+vertical Z axis so the model never tips over or rolls), Shift+right-drag to roll the view (it turns about the middle
+of the screen, following the mouse round it; Shift+middle-drag in the CAD and OpenSCAD mouse styles), middle-drag or Ctrl+right-drag to pan, wheel to zoom at the cursor.
 The arrow keys turn the view 15° at a time (`Shift+arrow` 90°, `Ctrl+arrow` 5°, `Ctrl+Shift+arrow` pans). The view
 cube works like Onshape's: click a face, edge or corner for that view, the arrows turn the view 90°, the curved
 arrows roll it, and ▾ opens the view options (see *View options* below). `F` (or double-clicking the middle
@@ -104,7 +105,7 @@ The table follows the sketch toolbar from left to right; tools that share a ▾ 
 | Text | | click where it starts and type; choose font, size, bold / italic and angle. Letters are real outlines you can extrude, cut or engrave |
 | Construction toggle | `Q` | toggles selected geometry, or the mode for new geometry |
 | Dimension | `D` | click a line (length), circle (Ø), arc (R), two points (distance — horizontal/vertical depending on where you place it), point + line, or two lines (distance or angle). You can also click a **part's edge or corner** to dimension to it, like Onshape. Type the value; expressions and units work: `25/2`, `1 in`, `10 cm` |
-| Constraints | `I` `H` `V` `E` `T` `B` … | coincident (`I`), horizontal (`H`), vertical (`V`), equal (`E`), tangent (`T`), parallel (`B`), perpendicular (`Shift+L`; a line and a circle, arc or ellipse → **normal**: the line meets the curve at right angles), midpoint (`Shift+M`), concentric (`Shift+O`), symmetric (`Shift+Q`), fix (`Shift+J`). Select geometry then click the constraint, or click the constraint then the geometry |
+| Constraints | `I` `H` `V` `E` `T` `B` … | coincident (`I`), horizontal (`H`), vertical (`V`), equal (`E`), tangent (`T`), parallel (`B`), perpendicular (`Shift+L`; a line and a circle, arc or ellipse → **normal**: the line meets the curve at right angles), midpoint (`Shift+M`), concentric (`Shift+O`), symmetric (`Shift+Q`), fix (`Shift+J`; it holds only what isn't held already, so a circle with a diameter gets no radius, and something fully defined gets nothing). Select geometry then click the constraint, or click the constraint then the geometry |
 | Sketch fillet / chamfer | `Shift+F` (fillet) | click a corner where two lines meet, type the radius (or, for a chamfer, the distance back along each line) — the shape keeps its dimensions |
 | Offset / slot | `O` (offset) | offset: click a line, arc or circle to offset its whole connected outline; type the distance (negative = inside). Slot: click the two end centres, type the width |
 | Mirror | | select geometry, then click the line to mirror about — the copy stays linked to the original |
@@ -362,7 +363,10 @@ so dimensions and features using it follow along.
 views, previous view (Alt+Left), zoom to window (W or Shift+Z), named views (below), perspective view,
 orient normal to sketch on edit, and how parts are drawn — shaded with or without edges, unshaded or translucent;
 hidden edges removed or dashed; tangent edges shown, hidden or as phantom lines; high quality; highlighted
-boundary edges of surfaces. *Graphics preferences…* gathers them in one window.
+boundary edges of surfaces; and seam edges. *Graphics preferences…* gathers them in one window. (A seam edge is
+the line where a round face such as a cylinder, cone, sphere or torus closes on itself. OpenCascade needs one, but
+it isn't a real edge, so FreeShape normally leaves it out. *Show seam edges* draws it, to see where a mesher will
+find it; you still can't select it.)
 
 **Named views** are saved in the file. *Use in all files* also keeps a view's direction for every file on this
 computer; going to one of those fits the model. Drawings list both in *Insert view* and *View properties*, under

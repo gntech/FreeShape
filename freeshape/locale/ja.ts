@@ -3540,6 +3540,10 @@
         <translation>境界エッジを強調表示</translation>
     </message>
     <message>
+        <source>Show seam edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Perspective view</source>
         <translation>透視投影</translation>
     </message>
@@ -4865,6 +4869,10 @@
     <message>
         <source>Projected from an edge of {part} — it moves with that edge</source>
         <translation>{part} のエッジから投影 — そのエッジに合わせて動きます</translation>
+    </message>
+    <message>
+        <source>Already held in place: the sketch&apos;s constraints and dimensions fix it, so Fix adds nothing</source>
+        <translation>すでに固定されています：スケッチの拘束と寸法で位置が決まっているため、固定では何も追加されません</translation>
     </message>
     <message>
         <source>Added as a driven (reference) dimension: the sketch already sets this size. Right-click it to make it driving</source>

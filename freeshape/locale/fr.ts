@@ -946,6 +946,10 @@
         <translation>Mettre en évidence les arêtes de bord</translation>
     </message>
     <message>
+        <source>Show seam edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Perspective view</source>
         <translation>Vue en perspective</translation>
     </message>
@@ -4865,6 +4869,10 @@
     <message>
         <source>Projected from an edge of {part} — it moves with that edge</source>
         <translation>Projeté depuis une arête de {part} — suit cette arête</translation>
+    </message>
+    <message>
+        <source>Already held in place: the sketch&apos;s constraints and dimensions fix it, so Fix adds nothing</source>
+        <translation>Déjà maintenu en place : les contraintes et cotes de l&apos;esquisse le fixent, donc Fixer n&apos;ajoute rien</translation>
     </message>
     <message>
         <source>Added as a driven (reference) dimension: the sketch already sets this size. Right-click it to make it driving</source>

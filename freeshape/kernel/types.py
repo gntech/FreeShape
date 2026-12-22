@@ -77,6 +77,9 @@ class Mesh:
     edge_polys: list = field(default_factory=list)    # per edge (k,3) polyline
     vertices: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), np.float32))   # shape vertices, in order
     face_edges: list = field(default_factory=list)    # per face: indices (into edge_polys) of its boundary edges
+    seam_polys: dict = field(default_factory=dict)    # edge index -> polyline of the seam edges (where a round face
+    #                                                   closes on itself): edge_polys leaves them empty, so they can't
+    #                                                   be picked; View ▸ Display ▸ Show seam edges draws these (#119)
 
 
 # ------------------------------------------------------------------------------------------------ tables

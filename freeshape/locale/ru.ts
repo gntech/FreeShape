@@ -946,6 +946,10 @@
         <translation>Выделять граничные рёбра</translation>
     </message>
     <message>
+        <source>Show seam edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Perspective view</source>
         <translation>Перспектива</translation>
     </message>
@@ -4865,6 +4869,10 @@
     <message>
         <source>Projected from an edge of {part} — it moves with that edge</source>
         <translation>Спроецировано с ребра {part} — движется вместе с этим ребром</translation>
+    </message>
+    <message>
+        <source>Already held in place: the sketch&apos;s constraints and dimensions fix it, so Fix adds nothing</source>
+        <translation>Уже закреплено: ограничения и размеры эскиза задают его положение, поэтому Фиксация ничего не добавляет</translation>
     </message>
     <message>
         <source>Added as a driven (reference) dimension: the sketch already sets this size. Right-click it to make it driving</source>

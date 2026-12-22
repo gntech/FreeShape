@@ -946,6 +946,10 @@
         <translation>Resaltar aristas de borde</translation>
     </message>
     <message>
+        <source>Show seam edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Perspective view</source>
         <translation>Vista en perspectiva</translation>
     </message>
@@ -4865,6 +4869,10 @@
     <message>
         <source>Projected from an edge of {part} — it moves with that edge</source>
         <translation>Proyectado desde una arista de {part}: se mueve con esa arista</translation>
+    </message>
+    <message>
+        <source>Already held in place: the sketch&apos;s constraints and dimensions fix it, so Fix adds nothing</source>
+        <translation>Ya está sujeto: las restricciones y cotas del croquis lo fijan, así que Fijar no añade nada</translation>
     </message>
     <message>
         <source>Added as a driven (reference) dimension: the sketch already sets this size. Right-click it to make it driving</source>

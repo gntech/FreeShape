@@ -946,6 +946,10 @@
         <translation>突出显示边界边</translation>
     </message>
     <message>
+        <source>Show seam edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Perspective view</source>
         <translation>透视视图</translation>
     </message>
@@ -4865,6 +4869,10 @@
     <message>
         <source>Projected from an edge of {part} — it moves with that edge</source>
         <translation>从 {part} 的一条边投影 — 随该边移动</translation>
+    </message>
+    <message>
+        <source>Already held in place: the sketch&apos;s constraints and dimensions fix it, so Fix adds nothing</source>
+        <translation>已被固定：草图的约束和尺寸已确定其位置，因此固定不会添加任何内容</translation>
     </message>
     <message>
         <source>Added as a driven (reference) dimension: the sketch already sets this size. Right-click it to make it driving</source>

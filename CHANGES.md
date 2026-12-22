@@ -3,6 +3,48 @@
 
 ## Unreleased
 
+- **Clicking in big models is quick again** (#181): in a model of more than about 400 features, every click on a face
+  or edge froze the window, from several seconds to over a minute. To mark the feature that made what you picked,
+  FreeShape rebuilt the model around every feature. Now it reads what each feature did from the model it already has.
+  The feature that gets marked is the same. Thanks to appositeit for the fix.
+- **A selection box round a detailed part no longer stalls** (#182): FreeShape worked out a reference for every face,
+  edge and corner in the box, only to find that such a mix has no single measurement. Now it checks that first. What
+  the corner bar shows is the same. Thanks to appositeit for the fix.
+
+## 3.4.0
+
+**FreeShape 3.4: in your browser, and sketches that behave.** FreeShape Online (beta) runs in a web browser with
+nothing to install; drag to roll the view; long feature dialogs scroll; seam edges can be shown; plugin settings fold
+away in groups; and many sketch and geometry fixes. Thanks to otaolafranc, Tanops, thomaaz81 and JanYorrick95 for the
+reports and ideas.
+
+- **FreeShape Online (beta)** — the program in a web browser, at <https://freeshape.github.io/>: nothing to install, no
+  account. It runs completely on your own computer, not on a server: files are opened from and saved to your PC like
+  normal, and never uploaded. For Chrome, Edge and Firefox. The desktop program is still the main one: it starts faster, works offline and has simulation, which the online version doesn't have yet.
+- **Five geometry cases put right** (#179), all found by Tanops, with thanks:
+  - *Up to next* and *Up to part* where the part covers only some of the profile went round it and on for a long
+    way. Now it's an error that says so. The same goes for the other *Up to* ends, revolves and surfaces.
+  - A pattern or mirror of a pocket together with a boss standing in it left the boss out of the copies. Features are
+    now repeated in the order they were made.
+  - *Move face* right through a part left an empty part in the list. Now it's an error, and the part stays as it was.
+  - A fillet on as many inside corners as outside ones was refused with "The fillet didn't change the part".
+  - An extrude with a depth of almost nothing, or a revolve of 0°, gave a raw OpenCascade message. Now they say what's
+    wrong.
+- **Show seam edges** (#119): a new option under View ▸ Display (and in the view cube's menu and Graphics
+  preferences) draws the seam edges, the line where a cylinder, cone, sphere or torus closes on itself. OpenCascade
+  needs them, but they aren't real edges, so FreeShape leaves them out. With the option on you can see where
+  they are, for example before meshing for a simulation. They still can't be selected, and the option is
+  remembered. Thanks to otaolafranc for the suggestion.
+- **Roll the view by dragging** (#178): **Shift+right-drag** turns the view about the middle of the screen, and the
+  model follows the mouse round it, as dragging outside the circle does in Inventor and Abaqus. A small marker
+  shows the centre while it turns. Before, the only way to roll the view was the view cube's curved arrows, 90° at
+  a time. It works in every mouse style: Shift+right-drag, or Shift+middle-drag in the CAD and OpenSCAD styles,
+  whose Shift+right-drag already did something. Thanks to JanYorrick95 for the idea.
+- **Fix adds only what isn't held already** (#175): fixing a circle that had a diameter also gave it a radius,
+  and Fix on something already fully defined still added a fix and a radius, with no warning. Now Fix adds a fix
+  or a radius only where it holds something more: a circle with a diameter just has its centre fixed. When
+  nothing would be added, it says the sketch already holds it in place and adds nothing. Thanks to otaolafranc for
+  spotting it.
 - **Deleting a projected corner deletes only that one** (#173): parts' corners projected into a sketch are points
   on their own, and deleting one of them, or any curve, also deleted every other such point in the sketch. Now
   only what was deleted goes, with the points of deleted curves that nothing else uses. Thanks to otaolafranc for
@@ -10,7 +52,6 @@
 - **No extra region around a sketch on a tilted plane** (#174): a sketch on a plane at an angle, such as a 3-point
   plane, could show a large square region around its curves, which could be selected and used like any other.
   It was the area outside all the curves, which isn't a region. Thanks to otaolafranc for spotting it.
-
 - **A point's badges can be reached** (#168): hovering a sketch point shows its Coincident, Point-on and join badges,
   but moving the mouse from the point to one of them crossed the point's curve on the way, so the badges vanished
   and the curve lit up instead. Now they stay while the mouse is between the point and its badges, and the curve

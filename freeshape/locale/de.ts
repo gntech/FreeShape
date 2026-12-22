@@ -946,6 +946,10 @@
         <translation>Randkanten hervorheben</translation>
     </message>
     <message>
+        <source>Show seam edges</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Perspective view</source>
         <translation>Perspektivische Ansicht</translation>
     </message>
@@ -4865,6 +4869,10 @@
     <message>
         <source>Projected from an edge of {part} — it moves with that edge</source>
         <translation>Von einer Kante von {part} projiziert — es bewegt sich mit dieser Kante</translation>
+    </message>
+    <message>
+        <source>Already held in place: the sketch&apos;s constraints and dimensions fix it, so Fix adds nothing</source>
+        <translation>Bereits festgelegt: Die Bedingungen und Bemaßungen der Skizze halten es fest, daher fügt Fixieren nichts hinzu</translation>
     </message>
     <message>
         <source>Added as a driven (reference) dimension: the sketch already sets this size. Right-click it to make it driving</source>

@@ -857,6 +857,16 @@ def _flat_run(prof):
     return pl, run
 
 
+def _swept_run(segs, sweep):
+    """sweep(segments) of a curve profile. A whole circle goes to springrep as a circle: a full-turn arc is refused
+    as meeting itself. Its circles run counterclockwise, so the sheet of a clockwise one is turned over."""
+    if len(segs) == 1 and segs[0][0] == "arc" and abs(abs(segs[0][4]) - math.tau) < 1e-9:
+        _, c, r, _a0, turn, *name = segs[0]
+        sh = sweep([("circle", c, r, *name)])
+        return sr.sheet_flipped(sh) if turn < 0 else sh
+    return sweep(list(segs))
+
+
 def _sheets(parts):
     """Swept results side by side: solids fused, sheets kept as they are, each its own piece."""
     if len(parts) == 1:
@@ -892,6 +902,8 @@ def _sweep_all(profile_faces, sweep_one, what, sweep_run=None):
 def extrude(profile_faces, direction, depth, symmetric=False, depth2=0.0):
     if abs(depth) < 1e-9 and abs(depth2) < 1e-9:
         raise KernelError("Depth must be non-zero")
+    if abs(depth + (0.0 if symmetric else depth2)) < 2e-7:       # (the same limit as OpenCascade's: #179)
+        raise KernelError("That depth is too small to make anything — use a bigger one")
     d = np.asarray(direction, float)
     d = d / np.linalg.norm(d)
     lo, hi = (-depth / 2, depth / 2) if symmetric else (-depth2, depth) if depth2 else (0.0, depth)
@@ -911,7 +923,7 @@ def extrude(profile_faces, direction, depth, symmetric=False, depth2=0.0):
     def run(plane, segs):
         k = slant(plane)
         a, b = sorted((k * lo, k * hi))
-        sh = sr.sheet_extrude(list(segs), _plane_frame(plane, a), b - a, feat)
+        sh = _swept_run(segs, lambda run_: sr.sheet_extrude(run_, _plane_frame(plane, a), b - a, feat))
         # facing as OpenCascade's does: the way it goes crossed with the curve's tangent (springrep's faces the
         # tangent crossed with the plane's normal)
         start = Plane(np.asarray(plane.origin, float) + (a / k) * d, plane.xdir, plane.normal)
@@ -934,6 +946,8 @@ def _sheared(b, plane, v):
 
 @_k
 def revolve(profile_faces, axis_p, axis_d, angle_deg, symmetric=False, back=0.0):
+    if abs(angle_deg) < 1e-6:                                    # (#179)
+        raise KernelError("The angle must be more than 0°")
     whole = abs(angle_deg) >= 360 - 1e-9
     start = 0.0 if whole else -angle_deg / 2 if symmetric else -back
     turn = sr.Transform.rotation(tuple(map(float, axis_p)), tuple(map(float, axis_d)), math.radians(start))
@@ -948,8 +962,9 @@ def revolve(profile_faces, axis_p, axis_d, angle_deg, symmetric=False, back=0.0)
     def run(pl, segs):
         fr = sr.Frame(turn.point(pl.origin), turn.vector(pl.normal), turn.vector(pl.xdir))
         o = turn.point(tuple(map(float, axis_p)))
-        return sr.sheet_revolve(list(segs), fr, o, turn.vector(tuple(map(float, axis_d))),
-                                math.tau if whole else math.radians(angle_deg), feat)
+        return _swept_run(segs, lambda run_: sr.sheet_revolve(
+            run_, fr, o, turn.vector(tuple(map(float, axis_d))),
+            math.tau if whole else math.radians(angle_deg), feat))
     return _sweep_all(profile_faces, one, "revolve", run)
 
 
@@ -1731,9 +1746,10 @@ def _region_mesh(face: SketchFace, lin_defl):
 
 
 def _concat_meshes(meshes) -> Mesh:
-    V, N, T, TF, ranges, polys, verts, fedges = [], [], [], [], [], [], [], []
+    V, N, T, TF, ranges, polys, verts, fedges, seams = [], [], [], [], [], [], [], [], {}
     base = ntri = nface = nedge = 0
     for m in meshes:
+        seams.update({e + nedge: q for e, q in m.seam_polys.items()})
         V.append(m.verts), N.append(m.normals), T.append(m.tris + base), TF.append(m.tri_face + nface)
         ranges += [(a + ntri, b + ntri) for a, b in m.face_ranges]
         polys += m.edge_polys
@@ -1744,7 +1760,7 @@ def _concat_meshes(meshes) -> Mesh:
         nface += len(m.face_ranges)
         nedge += len(m.edge_polys)
     return Mesh(np.concatenate(V), np.concatenate(N), np.concatenate(T).astype(np.uint32),
-                np.concatenate(TF), ranges, polys, np.concatenate(verts).reshape(-1, 3), fedges)
+                np.concatenate(TF), ranges, polys, np.concatenate(verts).reshape(-1, 3), fedges, seams)
 
 
 @_k
@@ -1788,13 +1804,17 @@ def tessellate(shape, lin_defl=None, ang_defl=0.2) -> Mesh:
         ntri += len(t)
     edge_ids = b.edge_ids()
     polys = [np.array(b.edge_points(e, float(lin_defl), EDGE_ANGLE), np.float32).reshape(-1, 3) for e in edge_ids]
+    # seam edges aren't shown or pickable, as in Onshape; their lines are kept apart, for Show seam edges
+    seams = {}
+    for k in seam_edge_indices(body):
+        seams[k], polys[k] = polys[k], np.zeros((0, 3), np.float32)
     at = {e: k for k, e in enumerate(edge_ids)}
     return Mesh(np.concatenate(V) if V else np.zeros((0, 3), np.float32),
                 np.concatenate(N) if N else np.zeros((0, 3), np.float32),
                 np.concatenate(T).astype(np.uint32) if T else np.zeros((0, 3), np.uint32),
                 np.concatenate(TF) if TF else np.zeros(0, np.int32), ranges, polys,
                 vertex_points(body).astype(np.float32),
-                [[at[e] for e in _face_edges(body, f)] for f in face_ids])
+                [[at[e] for e in _face_edges(body, f)] for f in face_ids], seams)
 
 
 # ---------------------------------------------------------------------------------------------------- exchange
@@ -2521,7 +2541,7 @@ def prism(shape, vec):
         h = float(v @ np.asarray(pl.normal, float))
         if abs(h) < 1e-9:
             raise KernelError("The prism direction lies in the curves' plane")
-        sh = sr.sheet_extrude(list(segs), _plane_frame(pl, min(0.0, h)), abs(h), feat)
+        sh = _swept_run(segs, lambda run_: sr.sheet_extrude(run_, _plane_frame(pl, min(0.0, h)), abs(h), feat))
         return Body(_sheared(sr.sheet_flipped(sh) if h > 0 else sh, pl, v), made=(pl, list(segs), v, h > 0))
     pl = shape.plane
     n = np.asarray(pl.normal, float)
@@ -3759,6 +3779,19 @@ def keep_piece_from(long_body, tool, seed):
     raise KernelError("Couldn't find where the extrude meets that")
 
 
+def reaches_end(piece, end) -> bool:
+    """Does a piece kept by keep_piece_from / keep_sheet_from run on to the far end of the long sweep (`end`: the
+    profile moved there)? Then what should have stopped it covers only part of the profile, and the sweep went
+    round it (#179)."""
+    if shape_type(end) == "face":
+        pts = [interior_point(f) for f in faces(piece) if planar_face_plane(f) is not None]
+    else:
+        lines = [np.asarray(discretize_edge(e), float).reshape(-1, 3) for e in edges(piece)]
+        pts = [(q[(len(q) - 1) // 2] + q[(len(q) - 1) // 2 + 1]) / 2 if len(q) == 2 else q[len(q) // 2]
+               for q in lines if len(q) > 1]
+    return any(_nearest(end, q)[0] < 1e-5 for q in pts)
+
+
 def keep_sheet_from(long_sheet, tool, start):
     """The surface version of keep_piece_from: a sheet (curves swept too far) cut by `tool`, keeping what is still
     joined to the start curves `start`. springrep cuts solids only, so the sheet is thickened a little, the slab
@@ -4102,7 +4135,10 @@ def move_face(shape, face, distance):
         return shape
     if distance > 0:
         return clean(fuse(shape, extrude([face], n, distance)))
-    return clean(cut(shape, extrude([face], -n, -distance)))
+    out = clean(cut(shape, extrude([face], -n, -distance)))
+    if solids(shape) and not solids(out):                        # (#179)
+        raise KernelError("Moving the face that far leaves nothing of the part — use a smaller distance")
+    return out
 
 
 def _wire_run(wire):
@@ -5051,7 +5087,7 @@ def _sheet_split(sheet: Body, plane: Plane):
     h = float(v @ np.asarray(pl.normal, float))
     out = []
     for grp in groups:
-        sh = sr.sheet_extrude(grp, _plane_frame(pl, min(0.0, h)), abs(h), _feature("split"))
+        sh = _swept_run(grp, lambda run_: sr.sheet_extrude(run_, _plane_frame(pl, min(0.0, h)), abs(h), _feature("split")))
         out.append(Body(_sheared(sr.sheet_flipped(sh) if flip else sh, pl, v), made=(pl, grp, v, flip)))
     return out
 
