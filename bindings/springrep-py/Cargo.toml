@@ -11,7 +11,7 @@ name = "springrep_py"
 crate-type = ["cdylib"]
 
 [dependencies]
-springrep = "=2.4.0"
+springrep = "=2.6.1"
 pyo3 = { version = "0.27", features = ["extension-module", "abi3-py310"] }
 
 [profile.release]
